@@ -2,8 +2,12 @@
 use crate::{
     guest::{self, WireValue},
     node::{CoreError, Node, OutputValue},
-    nodes::dictionary_exact::{self, artifact},
+    nodes::dictionary_exact,
 };
+#[cfg(not(feature = "large-dictionary-probe"))]
+use dictionary_exact::artifact;
+#[cfg(feature = "large-dictionary-probe")]
+use dictionary_exact::artifact::compact as artifact;
 use diy_ime2_wasm_resource_sdk::{Operation, Request, Resource};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -54,7 +58,11 @@ pub fn handle_prepare(bytes: &[u8]) -> Vec<u8> {
         })?;
         let resource = Resource::try_from(*descriptor)
             .map_err(|_| CoreError::new("dictionary-read", "invalid original descriptor"))?;
-        if resource.len() > dictionary_exact::MAX_FILE_BYTES as u64 {
+        #[cfg(not(feature = "large-dictionary-probe"))]
+        let source_limit = dictionary_exact::MAX_FILE_BYTES;
+        #[cfg(feature = "large-dictionary-probe")]
+        let source_limit = artifact::MAX_BYTES;
+        if resource.len() > source_limit as u64 {
             return Err(CoreError::new(
                 "dictionary-limit",
                 "source exceeds Node file limit",
@@ -69,7 +77,13 @@ pub fn handle_prepare(bytes: &[u8]) -> Vec<u8> {
                 .map_err(|_| CoreError::new("dictionary-read", "original snapshot read failed"))?;
             original.extend(part);
         }
+        #[cfg(not(feature = "large-dictionary-probe"))]
         let artifact = artifact::prepare(&config, &original)?;
+        #[cfg(feature = "large-dictionary-probe")]
+        let artifact = {
+            artifact::validate(&original)?;
+            original
+        };
         let mut writer = ArtifactWriter::new();
         writer
             .write_all(&artifact)
@@ -119,7 +133,10 @@ pub fn handle_execute(bytes: &[u8]) -> Vec<u8> {
         let mut resource = Resource::try_from(descriptor.resource).map_err(|_| {
             CoreError::new("dictionary-not-prepared", "invalid artifact descriptor")
         })?;
+        #[cfg(not(feature = "large-dictionary-probe"))]
         let output: OutputValue = artifact::lookup(&mut resource, &config, input)?;
+        #[cfg(feature = "large-dictionary-probe")]
+        let output: OutputValue = artifact::lookup(&mut resource, input)?;
         guest::artifact_outputs(&definition, [("out".into(), output)].into())
     })();
     reply(result)

@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [features]
 producer = ["diy-ime2-nodes/dictionary-artifact-producer"]
+large-dictionary-probe = ["diy-ime2-nodes/large-dictionary-probe"]
 
 [dependencies]
 diy-ime2-nodes = { path = "../..", features = ["custom-guest", "dictionary-artifact"] }
