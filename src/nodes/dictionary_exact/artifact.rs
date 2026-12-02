@@ -3,6 +3,9 @@
 use super::*;
 use std::cmp::Ordering;
 
+#[cfg(feature = "large-dictionary-probe")]
+pub(crate) mod compact;
+
 pub const FORMAT: &str = "dictionary-exact-index";
 pub const VERSION: u32 = 1;
 pub const MAX_ARTIFACT_BYTES: usize = 4 * MAX_FILE_BYTES;
