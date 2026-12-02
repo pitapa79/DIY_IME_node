@@ -148,7 +148,7 @@ mod tests {
     fn request() -> Value {
         json!({"apiVersion":1,"node":{"kind":"text.dictionary-exact","version":1},
             "operation":{"method":"executePrepared","config":{"path":"dictionary.tsv"},
-                "artifact":{"resource":{"id":1,"length":32},"format":artifact::FORMAT,"version":1},
+                "artifact":{"resource":{"id":1,"length":32},"format":artifact::FORMAT,"version":artifact::VERSION},
                 "inputs":{"in":{"state":"noOutput"}}}})
     }
     fn error(value: &Value) -> String {

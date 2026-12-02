@@ -17,13 +17,14 @@ cargo test --locked --lib --features large-dictionary-probe,dictionary-artifact-
 
 ## 形式
 
-`dictionary-ranked-index@1` は、8 バイトの magic `DIYSORT1`、見出し数、
-見出し数 + 1 個の相対オフセット表、UTF-8 レコードからなる。見出し数と
+`dictionary-ranked-index@2` は、8 バイトの magic `DIYSORT2`、見出し数、
+見出し数 + 1 個の相対オフセット表、UTF-16LE レコードからなる。見出し数と
 オフセットは little-endian u32。レコードの先頭フィールドは見出し、残りは
-候補で、各フィールドを NUL で区切る。見出しは UTF-8 のバイト順で一意。
+候補で、各フィールドを UTF-16 の NUL コードユニットで区切る。見出しは
+UTF-16LE のバイト順で一意。
 候補の順序が順位となり、グラフには順位に対応する降順のスコアを返す。
 
-producer は 8 MiB 以下の原本を取得し、オフセット、見出し順、UTF-8、件数と
+producer は 5 MiB 以下の原本を取得し、オフセット、見出し順、UTF-16、件数と
 文字数を全件検査した後、Host に不透明な索引を返す。consumer はヘッダー、
 隣接するオフセット、該当レコードを範囲読取で確認しながら二分探索する。
 検索に成功した読みは全候補を検証して返す。無効な範囲と配送失敗はエラー。

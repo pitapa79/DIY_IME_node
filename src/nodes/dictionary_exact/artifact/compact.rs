@@ -1,13 +1,13 @@
-//! Experimental immutable UTF-8 reading index with candidates ordered by rank.
+//! Experimental immutable UTF-16LE reading index with candidates ordered by rank.
 use super::{ReadArtifact, invalid};
 use crate::nodes::dictionary_exact::{ExactDictionary, MAX_CODE_POINTS};
 use crate::{Candidate, ChoiceOption, Packet, node::CoreError, node::OutputValue};
 use std::{cmp::Ordering, collections::BTreeMap, sync::Arc};
 
 pub const FORMAT: &str = "dictionary-ranked-index";
-pub const VERSION: u32 = 1;
-pub const MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAGIC: &[u8; 8] = b"DIYSORT1";
+pub const VERSION: u32 = 2;
+pub const MAX_BYTES: usize = 5 * 1024 * 1024;
+const MAGIC: &[u8; 8] = b"DIYSORT2";
 const HEADER: usize = 12;
 const MAX_RECORD: usize = 65_536;
 const MAX_OPTIONS: usize = 1024;
@@ -34,7 +34,7 @@ impl Layout {
         }
         let records = HEADER + (count + 1) * 4;
         let payload = (length as usize).checked_sub(records).ok_or_else(invalid)?;
-        if (count == 0) != (payload == 0) || count > payload / 3 {
+        if (count == 0) != (payload == 0) || count > payload / 6 {
             return Err(invalid());
         }
         Ok(Self {
@@ -48,9 +48,11 @@ impl Layout {
         let start = word(&offsets[..4]);
         let end = word(&offsets[4..]);
         if end > self.payload
+            || !start.is_multiple_of(2)
+            || !end.is_multiple_of(2)
             || end
                 .checked_sub(start)
-                .is_none_or(|size| !(3..=MAX_RECORD).contains(&size))
+                .is_none_or(|size| !(6..=MAX_RECORD).contains(&size))
             || (index == 0 && start != 0)
             || (index + 1 == self.count && end != self.payload)
         {
@@ -60,34 +62,53 @@ impl Layout {
     }
 }
 
-fn split_record(bytes: &[u8]) -> Result<(&[u8], &[u8]), CoreError> {
-    let end = bytes
-        .iter()
-        .position(|&byte| byte == 0)
-        .ok_or_else(invalid)?;
-    Ok((&bytes[..end], &bytes[end + 1..]))
+fn split_field(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let end = bytes.chunks_exact(2).position(|unit| unit == [0, 0])? * 2;
+    Some((&bytes[..end], &bytes[end + 2..]))
 }
 
-fn text(bytes: &[u8]) -> Result<&str, CoreError> {
-    let value = std::str::from_utf8(bytes).map_err(|_| invalid())?;
-    if value.is_empty()
-        || (value.len() > MAX_CODE_POINTS && value.chars().count() > MAX_CODE_POINTS)
-    {
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+fn characters(bytes: &[u8]) -> impl Iterator<Item = Result<char, CoreError>> {
+    let units = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+    std::char::decode_utf16(units).map(|character| character.map_err(|_| invalid()))
+}
+
+fn field(bytes: &[u8]) -> Result<impl Iterator<Item = Result<char, CoreError>>, CoreError> {
+    if bytes.is_empty() || bytes.len() > 4 * MAX_CODE_POINTS {
         return Err(invalid());
     }
-    Ok(value)
+    Ok(characters(bytes).enumerate().map(|(index, character)| {
+        if index >= MAX_CODE_POINTS {
+            return Err(invalid());
+        }
+        character
+    }))
 }
 
-fn candidates(bytes: &[u8]) -> impl Iterator<Item = Result<&str, CoreError>> {
-    bytes
-        .split(|&byte| byte == 0)
-        .enumerate()
-        .map(|(index, field)| {
-            if index >= MAX_OPTIONS {
-                return Err(invalid());
-            }
-            text(field)
-        })
+fn candidates(bytes: &[u8]) -> impl Iterator<Item = Result<&[u8], CoreError>> {
+    let mut remaining = Some(bytes);
+    std::iter::from_fn(move || {
+        let bytes = remaining.take()?;
+        if let Some((candidate, rest)) = split_field(bytes) {
+            remaining = Some(rest);
+            Some(candidate)
+        } else {
+            Some(bytes)
+        }
+    })
+    .enumerate()
+    .map(|(index, candidate)| {
+        if index < MAX_OPTIONS {
+            Ok(candidate)
+        } else {
+            Err(invalid())
+        }
+    })
 }
 
 /// Validate the entire captured source before the producer emits any bytes.
@@ -100,17 +121,17 @@ pub fn validate(source: &[u8]) -> Result<(), CoreError> {
     if layout.count == 0 && word(&source[HEADER..layout.records]) != 0 {
         return Err(invalid());
     }
-    let mut previous: Option<&str> = None;
+    let mut previous: Option<&[u8]> = None;
     for index in 0..layout.count {
         let offset = HEADER + index * 4;
         let range = layout.record(&source[offset..offset + 8], index)?;
-        let (key, payload) = split_record(&source[range])?;
-        let key = text(key)?;
+        let (key, payload) = split_field(&source[range]).ok_or_else(invalid)?;
+        field(key)?.try_for_each(|character| character.map(drop))?;
         if previous.is_some_and(|previous| previous >= key) {
             return Err(invalid());
         }
         for candidate in candidates(payload) {
-            candidate?;
+            field(candidate?)?.try_for_each(|character| character.map(drop))?;
         }
         previous = Some(key);
     }
@@ -136,6 +157,7 @@ pub fn lookup(
     if query.is_empty() {
         return Ok(fallback);
     }
+    let query = utf16(query);
     let (mut low, mut high) = (0, layout.count);
     while low < high {
         let index = low + (high - low) / 2;
@@ -148,8 +170,8 @@ pub fn lookup(
         if record.len() != range.len() {
             return Err(invalid());
         }
-        let (key, payload) = split_record(&record)?;
-        match text(key)?.cmp(query) {
+        let (key, payload) = split_field(&record).ok_or_else(invalid)?;
+        match key.cmp(&query) {
             Ordering::Less => low = index + 1,
             Ordering::Greater => high = index,
             Ordering::Equal => {
@@ -158,7 +180,7 @@ pub fn lookup(
                     .map(|(rank, candidate)| {
                         Ok(ChoiceOption {
                             value: Candidate::Text {
-                                text: candidate?.into(),
+                                text: field(candidate?)?.collect::<Result<String, _>>()?,
                                 meta: None,
                             },
                             score: Some((MAX_OPTIONS - rank) as f64),
@@ -207,14 +229,14 @@ mod tests {
     #[test]
     fn validates_order_offsets_and_every_candidate() {
         for malformed in [
-            encode(&[b"b\0x", b"a\0y"]),
-            encode(&[b"a\0x", b"a\0y"]),
-            encode(&[b"a\0x", b"b\0\xff"]),
-            encode(&[b"a\0x\0"]),
+            encode(&[&utf16("b\0x"), &utf16("a\0y")]),
+            encode(&[&utf16("a\0x"), &utf16("a\0y")]),
+            encode(&[b"a\0\0\0\0\xd8"]),
+            encode(&[&utf16("a\0x\0")]),
         ] {
             assert!(validate(&malformed).is_err());
         }
-        let mut malformed = encode(&[b"a\0x"]);
+        let mut malformed = encode(&[&utf16("a\0x")]);
         malformed[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(validate(&malformed).is_err());
         assert!(validate(&encode(&[])).is_ok());
@@ -224,7 +246,7 @@ mod tests {
     fn returns_all_ranked_candidates_and_preserves_unknown_reading() {
         let surfaces = (0..239).map(|i| format!("候補{i}")).collect::<Vec<_>>();
         let record = format!("よみ\0{}", surfaces.join("\0"));
-        let data = encode(&[b"a\0b", record.as_bytes()]);
+        let data = encode(&[&utf16("a\0𠮷"), &utf16(&record)]);
         validate(&data).unwrap();
         let input = |reading: &str| {
             OutputValue::Data(Arc::new(Packet::new(Candidate::Text {
