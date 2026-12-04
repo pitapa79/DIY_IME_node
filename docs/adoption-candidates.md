@@ -1,11 +1,22 @@
 # 公式採用の条件付き候補24件の確認（#129）
 
-- 状態: 技術確認の記録。公式採用・標準同梱は決めていない（メンテナーが別に判断する）。
+- 状態: 技術確認と採用判断の記録。
 - メンテナー判断（2026-12-03 JST、#129）:
   - 公式採用は4件とする（`text.romaji-to-hiragana`、`text.dictionary-exact`、`text.select-candidates`、`text.stringify`）。
   - 標準同梱は現行48件のまま。
   - 条件付き候補24件は、AIが確認してから改めて提示する。
 - 再現: `./scripts/check-wasm-runtime.ps1 -Isolated`（Windows 自動試験の「Real Wasm in AppContainer and Job」工程）。候補だけを確かめるときは `scripts/check-adoption-candidates.ps1`。
+
+## 採用状態（2026-12-03 JST、メンテナー判断、#129）
+
+| 対象 | 採用状態 | 配布 |
+| --- | --- | --- |
+| `text.romaji-to-hiragana`、`text.dictionary-exact`、`text.select-candidates`、`text.stringify` | 公式採用 | 標準同梱（現行どおり） |
+| 基本操作16件（上の表） | 公式採用 | 標準同梱（現行どおり）。kind・版・設定・実行バイトは変えない |
+| opt-in 8件（上の表） | 公式採用 | 任意配布。#130 の配布経路ができてから配る。標準同梱はしない |
+| そのほかの同梱済み・opt-in のノード | 実験・互換・保留のまま | 現行どおり |
+
+採用状態は、パッケージの `status` 欄（`experimental` など）とは別の軸である。`status` 欄を書き換えると全パッケージの実行バイトが変わるため、今回は変えない。
 
 ## 対象
 
