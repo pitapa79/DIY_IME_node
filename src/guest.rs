@@ -118,7 +118,7 @@ fn make_node(kind: &str, version: u32) -> Result<Box<dyn Node>, CoreError> {
             Ok(Box::new(crate::nodes::choice_threshold::ChoiceThreshold))
         }
         ("experimental.choice-top-n", 1) => Ok(Box::new(crate::nodes::choice_top_n::ChoiceTopN)),
-        #[cfg(feature = "opt-in-nodes")]
+        #[cfg(feature = "adopted-optional")]
         ("experimental.flow-branch", 1) => Ok(Box::new(crate::opt_in::flow_branch::FlowBranch)),
         ("experimental.hiragana-katakana", 1) => {
             Ok(Box::new(crate::nodes::hiragana_katakana::HiraganaKatakana))
@@ -172,11 +172,11 @@ fn make_node(kind: &str, version: u32) -> Result<Box<dyn Node>, CoreError> {
             Ok(Box::new(crate::nodes::sequence_extract::SequenceExtract))
         }
         ("experimental.text-case", 1) => Ok(Box::new(crate::nodes::text_case::TextCase)),
-        #[cfg(feature = "opt-in-nodes")]
+        #[cfg(feature = "adopted-optional")]
         ("experimental.text-kana-width", 1) => {
             Ok(Box::new(crate::opt_in::text_kana_width::TextKanaWidth))
         }
-        #[cfg(feature = "opt-in-nodes")]
+        #[cfg(feature = "adopted-optional")]
         ("experimental.flow-input-select", 1) => {
             Ok(Box::new(crate::opt_in::flow_input_select::FlowInputSelect))
         }
@@ -200,7 +200,7 @@ fn make_node(kind: &str, version: u32) -> Result<Box<dyn Node>, CoreError> {
         ("experimental.text-similarity", 1) => {
             Ok(Box::new(crate::opt_in::text_similarity::TextSimilarity))
         }
-        #[cfg(feature = "opt-in-nodes")]
+        #[cfg(feature = "adopted-optional")]
         ("experimental.text-compare", 1) => Ok(Box::new(crate::opt_in::text_compare::TextCompare)),
         #[cfg(feature = "opt-in-nodes")]
         ("experimental.text-skk-dictionary", 1) => Ok(Box::new(
@@ -262,7 +262,7 @@ fn make_node(kind: &str, version: u32) -> Result<Box<dyn Node>, CoreError> {
         )),
         #[cfg(feature = "opt-in-nodes")]
         ("experimental.text-length", 1) => Ok(Box::new(crate::opt_in::text_length::TextLength)),
-        #[cfg(feature = "opt-in-nodes")]
+        #[cfg(feature = "adopted-optional")]
         ("experimental.text-mapping", 1) => Ok(Box::new(crate::opt_in::text_mapping::TextMapping)),
         #[cfg(feature = "opt-in-nodes")]
         ("experimental.text-number-notation", 1) => Ok(Box::new(
@@ -273,11 +273,11 @@ fn make_node(kind: &str, version: u32) -> Result<Box<dyn Node>, CoreError> {
             crate::opt_in::text_number_unit_extract::TextNumberUnitExtract,
         )),
         ("experimental.text-prefix", 1) => Ok(Box::new(crate::nodes::text_prefix::TextPrefix)),
-        #[cfg(feature = "opt-in-nodes")]
+        #[cfg(feature = "adopted-optional")]
         ("experimental.text-regex-replace", 1) => Ok(Box::new(
             crate::opt_in::text_regex_replace::TextRegexReplace,
         )),
-        #[cfg(feature = "opt-in-nodes")]
+        #[cfg(feature = "adopted-optional")]
         ("experimental.text-regex-search", 1) => {
             Ok(Box::new(crate::opt_in::text_regex_search::TextRegexSearch))
         }
@@ -297,7 +297,7 @@ fn make_node(kind: &str, version: u32) -> Result<Box<dyn Node>, CoreError> {
             Ok(Box::new(crate::opt_in::text_time_format::TextTimeFormat))
         }
         ("experimental.text-trim", 1) => Ok(Box::new(crate::nodes::text_trim::TextTrim)),
-        #[cfg(feature = "opt-in-nodes")]
+        #[cfg(feature = "adopted-optional")]
         ("experimental.text-unicode-normalize", 1) => Ok(Box::new(
             crate::opt_in::text_unicode_normalize::TextUnicodeNormalize,
         )),
