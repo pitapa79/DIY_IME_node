@@ -57,6 +57,7 @@ try{
    if($LASTEXITCODE -ne 0){throw 'Opt-in Wasm build failed'}
    $optInWasm=Join-Path $optInTarget 'wasm32-unknown-unknown/release/diy_ime2_nodes.wasm'
    & ./scripts/check-opt-in-nodes.ps1 -RuntimeDll $RuntimeDll -OfficialWasm $Wasm -Wasm $optInWasm -Probe (Join-Path $root 'scripts/invoke-isolated-probe.ps1')
+   & ./scripts/check-adoption-candidates.ps1 -RuntimeDll $RuntimeDll -Wasm $optInWasm -Probe (Join-Path $root 'scripts/invoke-isolated-probe.ps1') -Report (Join-Path $metadata.target_directory 'adoption-candidates-report.json')
   }finally{
    $env:DIYIME2_ISOLATION_PROBE=$oldWorker
    $env:DIYIME2_WASM_PROBE=$oldWasm
