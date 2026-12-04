@@ -62,14 +62,28 @@ function template(folder, index, kind) {
   assert.equal(frame.readUInt32LE(8), 1);
   const end = 24 + frame.readUInt32LE(12);
   assert.equal(BigInt(frame.length - end), frame.readBigUInt64LE(16));
-  const manifest = JSON.parse(frame.subarray(24, end));
+  const bytes = frame.subarray(24, end);
+  const manifest = JSON.parse(bytes);
   assert.equal(manifest.node.kind, kind);
   assert.equal(manifest.moduleSha256, sha(frame.subarray(end)));
-  return manifest;
+  return { manifest, bytes };
 }
 
-function packageFrame(manifest, module) {
-  const bytes = Buffer.from(JSON.stringify(manifest));
+// Rust's manifest comparison distinguishes integral and floating-point JSON
+// numbers. Preserve all template bytes outside the pinned digest field.
+export function bindModule(bytes, originalDigest, moduleDigest) {
+  assert.match(originalDigest, /^[a-f0-9]{64}$/);
+  assert.match(moduleDigest, /^[a-f0-9]{64}$/);
+  const prefix = '"moduleSha256":"';
+  const token = Buffer.from(prefix + originalDigest + '"');
+  const field = bytes.indexOf(token);
+  assert(field >= 0 && bytes.indexOf(token, field + token.length) === -1,
+    'expected one canonical moduleSha256 field');
+  const start = field + Buffer.byteLength(prefix);
+  return Buffer.concat([bytes.subarray(0, start), Buffer.from(moduleDigest), bytes.subarray(start + 64)]);
+}
+
+function packageFrame(bytes, module) {
   const header = Buffer.alloc(24);
   header.write('DIY2NODE');
   header.writeUInt32LE(1, 8);
@@ -145,7 +159,7 @@ function main(args) {
     const rejected = [...manifests.keys()].filter((kind) => !tested.includes(kind));
     rejected.push('experimental.text-dictionary-prefix');
     const requests = [...tested.map(describe), ...tested.map((kind) => ({
-      ...describe(kind), operation: { method: 'validate', config: manifests.get(kind).node.defaultConfig },
+      ...describe(kind), operation: { method: 'validate', config: manifests.get(kind).manifest.node.defaultConfig },
     })), ...rejected.map(describe)];
     const requestFile = join(work, 'request.json');
     writeFileSync(requestFile, JSON.stringify(requests));
@@ -153,7 +167,7 @@ function main(args) {
       '-RuntimeDll', dll, '-Wasm', moduleFile, '-Request', requestFile]));
     assert.equal(replies.length, requests.length);
     tested.forEach((kind, index) => {
-      const expected = manifests.get(kind);
+      const expected = manifests.get(kind).manifest;
       assert.equal(replies[index].ok, true, kind);
       assert.deepEqual(replies[index].data, expected.node, kind);
       assert.deepEqual(replies[index + tested.length].data, { valid: true }, kind);
@@ -163,13 +177,14 @@ function main(args) {
       assert.equal(reply.error.code, 'unknown-kind');
     }
     const packages = selected.map((kind) => {
-      const manifest = { ...manifests.get(kind), moduleSha256 };
-      const frame = packageFrame(manifest, module);
+      const { manifest, bytes } = manifests.get(kind);
+      const rebound = bindModule(bytes, manifest.moduleSha256, moduleSha256);
+      const frame = packageFrame(rebound, module);
       const file = `${kind}.diynode`;
       writeFileSync(join(directory, file), frame);
       return { kind, file, packageId: manifest.packageId, version: manifest.version,
         nodeVersion: manifest.node.version, guestApiVersion: manifest.guestApiVersion,
-        manifestSha256: sha(Buffer.from(JSON.stringify(manifest))), sha256: sha(frame), bytes: frame.length };
+        manifestSha256: sha(rebound), sha256: sha(frame), bytes: frame.length };
     });
     const record = { label, buildMs, features: needsOptional ? ['adopted-optional'] : [],
       moduleSha256, moduleBytes: module.length, packages };
