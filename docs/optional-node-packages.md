@@ -17,7 +17,7 @@
 
 ## 生成と検査
 
-Windows、PowerShell 7、Rust 1.90.0 GNU、その自己完結リンカーと `wasm32-unknown-unknown` を使う。比較元には、変更前の [`0f3d6fd9c4afa4876f7c2b3e1afd4ea64b820059`](https://github.com/pitapa79/DIY_IME_node/commit/0f3d6fd9c4afa4876f7c2b3e1afd4ea64b820059) をクリーンな別ディレクトリにチェックアウトする。生成元は成果物の出自として記録するコミットをチェックアウトする。CI と同じ検査を、生成元のルートで実行する。
+Windows、PowerShell 7、Rust 1.90.0 GNU、その自己完結リンカーと `wasm32-unknown-unknown` を使う。比較元には、変更前の [`0f3d6fd9c4afa4876f7c2b3e1afd4ea64b820059`](https://github.com/pitapa79/DIY_IME_node/commit/0f3d6fd9c4afa4876f7c2b3e1afd4ea64b820059) をクリーンな別ディレクトリにチェックアウトする。生成元も、成果物の出自として記録するコミットのクリーンなチェックアウトを使う。そのルートで CI と同じ検査を実行する。
 
 ```powershell
 ./scripts/build-optional-packages.ps1 -SourceCommit (git rev-parse HEAD) -BaselineRoot ../node-baseline -Output target/optional-nodes -Isolated

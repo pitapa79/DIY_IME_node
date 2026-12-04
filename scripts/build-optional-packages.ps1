@@ -10,13 +10,16 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $baselineCommit = '0f3d6fd9c4afa4876f7c2b3e1afd4ea64b820059'
 $BaselineRoot = (Resolve-Path -LiteralPath $BaselineRoot).Path
-if ((& git -C $BaselineRoot rev-parse HEAD) -cne $baselineCommit -or
-    (& git -C $BaselineRoot status --porcelain --untracked-files=no)) {
- throw "Expected a clean baseline checkout at $baselineCommit"
+
+function Assert-CleanCheckout([string]$Path, [string]$Commit) {
+ if ($Commit -cnotmatch '^[a-f0-9]{40}$') { throw 'Provide a complete lowercase source SHA' }
+ $head = & git -C $Path rev-parse HEAD
+ if ($LASTEXITCODE -ne 0 -or $head -cne $Commit) { throw "Expected checkout at $Commit" }
+ $changes = & git -C $Path status --porcelain --untracked-files=normal
+ if ($LASTEXITCODE -ne 0 -or $changes) { throw "Expected a clean checkout at $Commit" }
 }
-if ($SourceCommit -cnotmatch '^[a-f0-9]{40}$' -or (& git -C $root rev-parse HEAD) -cne $SourceCommit) {
- throw 'SourceCommit must identify the current full checkout'
-}
+Assert-CleanCheckout $BaselineRoot $baselineCommit
+Assert-CleanCheckout $root $SourceCommit
 
 function Get-Hash([string]$File) {
  (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
