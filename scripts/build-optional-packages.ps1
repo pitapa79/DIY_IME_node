@@ -27,6 +27,17 @@ function Get-Hash([string]$File) {
 function Set-BuildMapping([string]$Workspace, [string]$Registry) {
  $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$Workspace=source","--remap-path-prefix=$Registry=registry") -join [char]31
 }
+function Build-RankedDictionaryHashes([string]$BuildTarget) {
+ $hashes = @{}
+ foreach ($role in @('producer','consumer')) {
+  $features = if ($role -eq 'producer') { 'large-dictionary-probe,producer' } else { 'large-dictionary-probe' }
+  & $Cargo build --locked --release --target wasm32-unknown-unknown -p diyime2-dictionary-artifact-guest --features $features --target-dir $BuildTarget | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw "Ranked dictionary $role build failed" }
+  $module = Join-Path $BuildTarget 'wasm32-unknown-unknown/release/diyime2_dictionary_artifact_guest.wasm'
+  $hashes[$role] = Get-Hash $module
+ }
+ return $hashes
+}
 function Write-Json([string]$File, $Value) {
  [IO.File]::WriteAllText($File, (ConvertTo-Json $Value -Depth 20) + "`n", [Text.UTF8Encoding]::new($false))
 }
@@ -70,6 +81,7 @@ try {
  try {
   & $Cargo build --locked --release --lib --target wasm32-unknown-unknown --target-dir $baselineTarget
   if ($LASTEXITCODE -ne 0) { throw 'Pinned bundled baseline build failed' }
+  $rankedBaseline = Build-RankedDictionaryHashes $baselineTarget
  } finally { Pop-Location }
  Set-BuildMapping $root $cargoRegistry
  & $Cargo build --locked --release --lib --target wasm32-unknown-unknown --target-dir $officialTarget
@@ -78,6 +90,12 @@ try {
  $officialHash = Get-Hash $official
  if ($officialHash -cne (Get-Hash (Join-Path $baselineTarget $relativeWasm))) {
   throw 'Bundled Wasm bytes differ from the pinned pre-change build'
+ }
+ $ranked = Build-RankedDictionaryHashes $officialTarget
+ foreach ($role in @('producer','consumer')) {
+  if ($ranked[$role] -cne $rankedBaseline[$role]) {
+   throw "Ranked dictionary $role Wasm bytes differ from the pinned pre-change build"
+  }
  }
 
  & $Cargo build --locked --release --lib --target wasm32-unknown-unknown --features adopted-optional --target-dir $optionalTarget
@@ -155,6 +173,7 @@ try {
   indexSha256=(Get-Hash (Join-Path $staged 'optional-index.json'));producerSha256=(Get-Hash $producer)
   noticesSha256=(Get-Hash $noticeIndex);boundaryReportSha256=(Get-Hash (Join-Path $staged 'adoption-candidates-report.json'))
   bundledBaselineCommit=$baselineCommit;bundledModuleSha256=$officialHash
+  rankedDictionaryWasmSha256=$ranked
   actualDefinitionProof=8;excludedDevelopmentKinds=31;isolatedProof=[bool]$Isolated
  }
  Write-Json (Join-Path $staged 'build-receipt.json') $receipt
