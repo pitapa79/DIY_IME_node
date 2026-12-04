@@ -101,6 +101,8 @@ jobs:
             target/dictionary-integration/summary.json
           if-no-files-found: error
           retention-days: 30
+      - name: Verify trial manifest byte preservation
+        run: node --test scripts/probe-independent-packages.test.mjs
       - name: Compare independent Wasm trial packages
         run: |
           $env:DIYIME2_ISOLATION_PROBE = Join-Path $env:GITHUB_WORKSPACE 'target/official-build/debug/examples/appcontainer_worker_probe.exe'
