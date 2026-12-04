@@ -101,6 +101,20 @@ jobs:
             target/dictionary-integration/summary.json
           if-no-files-found: error
           retention-days: 30
+      - name: Compare independent Wasm trial packages
+        run: |
+          $env:DIYIME2_ISOLATION_PROBE = Join-Path $env:GITHUB_WORKSPACE 'target/official-build/debug/examples/appcontainer_worker_probe.exe'
+          $env:DIYIME2_WASM_PROBE = Join-Path $env:GITHUB_WORKSPACE 'target/official-build/debug/examples/wasm_runtime_probe.exe'
+          $dll = Join-Path $env:GITHUB_WORKSPACE 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api/lib/wasmtime.dll'
+          node scripts/probe-independent-packages.mjs target/independent-trial target/official-nodes target/optional-nodes $dll $env:GITHUB_SHA
+          exit $LASTEXITCODE
+      - name: Preserve trial packages for the Main comparison
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, verified upstream tag
+        with:
+          name: independent-wasm-trial-${{ github.sha }}
+          path: target/independent-trial/artifacts/
+          if-no-files-found: error
+          retention-days: 30
       - name: Source provenance
         if: always()
         run: |
