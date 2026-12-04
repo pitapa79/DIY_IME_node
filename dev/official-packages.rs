@@ -103,7 +103,25 @@ mod producer {
         manifest: Vec<u8>,
         info: Value,
     }
-    fn items(module: &[u8], expected: &str, commit: &str) -> Result<(Vec<Item>, Value), String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Distribution {
+        Bundled,
+        Optional,
+    }
+    impl Distribution {
+        fn index_file(self) -> &'static str {
+            match self {
+                Self::Bundled => "official-index.json",
+                Self::Optional => "optional-index.json",
+            }
+        }
+    }
+    fn items(
+        module: &[u8],
+        expected: &str,
+        commit: &str,
+        distribution: Distribution,
+    ) -> Result<(Vec<Item>, Value), String> {
         if !hex(expected, 64)
             || !hex(commit, 40)
             || module.len() > MAX_MODULE
@@ -128,16 +146,32 @@ mod producer {
             return Err(invalid("official registered inventory differs"));
         }
         let mut registry = Registry::new();
-        diy_ime2_nodes::register_nodes(&mut registry)
-            .map_err(|_| invalid("official registry unavailable"))?;
+        match distribution {
+            Distribution::Bundled => diy_ime2_nodes::register_nodes(&mut registry),
+            Distribution::Optional => {
+                #[cfg(feature = "adopted-optional")]
+                {
+                    diy_ime2_nodes::opt_in::register_adopted(&mut registry)
+                }
+                #[cfg(not(feature = "adopted-optional"))]
+                return Err(invalid(
+                    "optional producer needs the adopted-optional feature",
+                ));
+            }
+        }
+        .map_err(|_| invalid("official registry unavailable"))?;
         let definitions: Vec<NodeDefinition> = registry.definitions().cloned().collect();
-        if definitions.len() != 48
-            || definitions
-                .iter()
-                .map(|d| d.kind.clone())
-                .collect::<BTreeSet<_>>()
-                != expected_kinds
-        {
+        let actual_kinds: BTreeSet<_> = definitions.iter().map(|d| d.kind.clone()).collect();
+        let valid_inventory = match distribution {
+            Distribution::Bundled => definitions.len() == 48 && actual_kinds == expected_kinds,
+            Distribution::Optional => {
+                definitions.len() == 8
+                    && actual_kinds.len() == 8
+                    && actual_kinds.is_disjoint(&expected_kinds)
+                    && definitions.iter().all(|definition| definition.version == 1)
+            }
+        };
+        if !valid_inventory {
             return Err(invalid(
                 "official registry differs from registered inventory",
             ));
@@ -154,24 +188,31 @@ mod producer {
             {
                 return Err(invalid("invalid official processing kind"));
             }
-            let entry = known
-                .iter()
-                .find(|n| n["definition"]["kind"] == *kind)
-                .ok_or_else(|| invalid("missing inventory definition"))?;
-            if serde_json::to_value(&definition)
-                .map_err(|_| invalid("definition encoding failed"))?
-                != entry["definition"]
-            {
-                return Err(invalid(
-                    "registered definition differs from frozen inventory",
-                ));
-            }
-            let class = entry["classification"]
-                .as_str()
-                .ok_or_else(|| invalid("classification missing"))?;
-            let status = entry["status"]
-                .as_str()
-                .ok_or_else(|| invalid("status missing"))?;
+            let (class, status) = match distribution {
+                Distribution::Bundled => {
+                    let entry = known
+                        .iter()
+                        .find(|n| n["definition"]["kind"] == *kind)
+                        .ok_or_else(|| invalid("missing inventory definition"))?;
+                    if serde_json::to_value(&definition)
+                        .map_err(|_| invalid("definition encoding failed"))?
+                        != entry["definition"]
+                    {
+                        return Err(invalid(
+                            "registered definition differs from frozen inventory",
+                        ));
+                    }
+                    (
+                        entry["classification"]
+                            .as_str()
+                            .ok_or_else(|| invalid("classification missing"))?,
+                        entry["status"]
+                            .as_str()
+                            .ok_or_else(|| invalid("status missing"))?,
+                    )
+                }
+                Distribution::Optional => ("primitive", "adopted"),
+            };
             let package_id = format!("official.{kind}");
             let capabilities = if kind == "text.dictionary-exact" {
                 json!([{"id":"dictionary.read","binding":"dictionary"}])
@@ -293,13 +334,14 @@ mod producer {
             let _ = fs::remove_dir(&self.path);
         }
     }
-    pub fn produce(
+    fn produce(
         module: &[u8],
         expected: &str,
         commit: &str,
         output: &Path,
+        distribution: Distribution,
     ) -> Result<Value, String> {
-        let (items, index) = items(module, expected, commit)?;
+        let (items, index) = items(module, expected, commit, distribution)?;
         let parent = output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -319,17 +361,21 @@ mod producer {
         for item in items {
             staged.write(&item.file, &frame(&item.manifest, module)?)?;
         }
-        staged.write("official-index.json", &encode(&index)?)?;
+        staged.write(distribution.index_file(), &encode(&index)?)?;
         staged.publish(&parent, &target)?;
         Ok(index)
     }
     pub fn run() -> Result<(), String> {
         let args: Vec<_> = std::env::args_os().skip(1).collect();
-        if args.len() != 4 {
-            return Err(invalid(
-                "usage: official_packages MODULE EXPECTED_SHA256 SOURCE_COMMIT NEW_OUTPUT_DIRECTORY",
-            ));
-        }
+        let distribution = match args.as_slice() {
+            [_, _, _, _] => Distribution::Bundled,
+            [_, _, _, _, mode] if mode == "--adopted-optional" => Distribution::Optional,
+            _ => {
+                return Err(invalid(
+                    "usage: official_packages MODULE EXPECTED_SHA256 SOURCE_COMMIT NEW_OUTPUT_DIRECTORY [--adopted-optional]",
+                ));
+            }
+        };
         let expected = args[1]
             .to_str()
             .ok_or_else(|| invalid("invalid digest argument"))?;
@@ -340,7 +386,7 @@ mod producer {
         File::open(&args[0])
             .and_then(|f| f.take(MAX_MODULE as u64 + 1).read_to_end(&mut module))
             .map_err(|_| invalid("module unavailable"))?;
-        let index = produce(&module, expected, commit, Path::new(&args[3]))?;
+        let index = produce(&module, expected, commit, Path::new(&args[3]), distribution)?;
         println!(
             "{}",
             json!({"packages":index["packages"].as_array().map(Vec::len),"moduleSha256":expected,"sourceCommit":commit,"indexSha256":digest(&encode(&index)?)?})
@@ -371,8 +417,8 @@ mod producer {
             let module = b"\0asm\x01\0\0\0";
             let hash = digest(module).unwrap();
             let commit = "a".repeat(40);
-            let (a, index) = items(module, &hash, &commit).unwrap();
-            let (b, other) = items(module, &hash, &commit).unwrap();
+            let (a, index) = items(module, &hash, &commit, Distribution::Bundled).unwrap();
+            let (b, other) = items(module, &hash, &commit, Distribution::Bundled).unwrap();
             assert_eq!(index, other);
             assert_eq!(a.len(), 48);
             let mut dictionary = 0;
@@ -399,7 +445,7 @@ mod producer {
                 (module, "0".repeat(64), commit.clone()),
                 (module, hash.clone(), "not-source".into()),
             ] {
-                assert!(items(module, &hash, &commit).is_err());
+                assert!(items(module, &hash, &commit, Distribution::Bundled).is_err());
             }
         }
         #[test]
@@ -410,9 +456,9 @@ mod producer {
             let module = b"\0asm\x01\0\0\0";
             let hash = digest(module).unwrap();
             let commit = "b".repeat(40);
-            let index = produce(module, &hash, &commit, &output).unwrap();
+            let index = produce(module, &hash, &commit, &output, Distribution::Bundled).unwrap();
             let before = fs::read(output.join("official-index.json")).unwrap();
-            assert!(produce(module, &hash, &commit, &output).is_err());
+            assert!(produce(module, &hash, &commit, &output, Distribution::Bundled).is_err());
             assert_eq!(
                 before,
                 fs::read(output.join("official-index.json")).unwrap()

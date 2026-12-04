@@ -73,6 +73,22 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           compression-level: 9
+      - name: Check out the pinned bundled Wasm baseline
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 0f3d6fd9c4afa4876f7c2b3e1afd4ea64b820059
+          path: target/bundled-baseline-source
+          persist-credentials: false
+      - name: Build and verify approved optional Node packages
+        run: ./scripts/build-optional-packages.ps1 -SourceCommit $env:GITHUB_SHA -BaselineRoot target/bundled-baseline-source -Output target/optional-nodes -Isolated
+      - name: Preserve verified optional distribution for Main integration
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, verified upstream tag
+        with:
+          name: optional-nodes-${{ github.sha }}
+          path: target/optional-nodes/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 9
       - name: Preserve verified dictionary companions for integration
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, verified upstream tag
         with:
