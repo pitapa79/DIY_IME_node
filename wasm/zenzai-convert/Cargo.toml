@@ -1,0 +1,13 @@
+[package]
+name = "diyime2-zenzai-convert-guest"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Experimental opt-in Zenzai-style conversion Node using the Host's local inference (inference.use)."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+diy-ime2-nodes = { path = "../..", features = ["custom-guest"] }
+serde_json = "1"
