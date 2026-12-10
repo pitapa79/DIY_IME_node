@@ -365,8 +365,281 @@ mod producer {
         staged.publish(&parent, &target)?;
         Ok(index)
     }
+    #[cfg(feature = "adopted-optional")]
+    /// One approved independent release from `releases/node-releases.json`.
+    struct Release {
+        kind: String,
+        version: String,
+        module_sha256: String,
+        module_bytes: usize,
+        package_sha256: Option<String>,
+    }
+    #[cfg(feature = "adopted-optional")]
+    fn semver(value: &str) -> bool {
+        let parts: Vec<_> = value.split('.').collect();
+        parts.len() == 3
+            && parts.iter().all(|part| {
+                !part.is_empty()
+                    && part.len() <= 9
+                    && part.bytes().all(|c| c.is_ascii_digit())
+                    && (part.len() == 1 || !part.starts_with('0'))
+            })
+    }
+    #[cfg(feature = "adopted-optional")]
+    fn releases(ledger: &[u8]) -> Result<Vec<Release>, String> {
+        let ledger: Value =
+            serde_json::from_slice(ledger).map_err(|_| invalid("invalid release ledger"))?;
+        let entries = ledger["releases"]
+            .as_array()
+            .filter(|_| ledger["formatVersion"] == 1)
+            .ok_or_else(|| invalid("unsupported release ledger"))?;
+        let mut result = Vec::new();
+        for entry in entries {
+            let text = |name: &str| entry[name].as_str().unwrap_or("").to_owned();
+            let release = Release {
+                kind: text("kind"),
+                version: text("version"),
+                module_sha256: text("moduleSha256"),
+                module_bytes: entry["moduleBytes"].as_u64().unwrap_or(0) as usize,
+                package_sha256: match &entry["packageSha256"] {
+                    Value::Null => None,
+                    value => Some(value.as_str().unwrap_or("").to_owned()),
+                },
+            };
+            if !identifier(&release.kind)
+                || !semver(&release.version)
+                || !hex(&release.module_sha256, 64)
+                || release.module_bytes == 0
+                || release.module_bytes > MAX_MODULE
+                || release
+                    .package_sha256
+                    .as_deref()
+                    .is_some_and(|hash| !hex(hash, 64))
+                || result
+                    .last()
+                    .is_some_and(|last: &Release| last.kind >= release.kind)
+            {
+                return Err(invalid("release ledger entry is invalid or unsorted"));
+            }
+            result.push(release);
+        }
+        Ok(result)
+    }
+    /// A packaged item with its own module bytes.
+    #[cfg(feature = "adopted-optional")]
+    type Packaged = (Item, Vec<u8>);
+    #[cfg(feature = "adopted-optional")]
+    /// Independent mode: one module per kind, versions from the release ledger.
+    /// Package bytes carry no source commit, so a kind whose module did not
+    /// change reproduces its previous package byte for byte.
+    fn independent_items(
+        ledger: &[u8],
+        modules: &std::collections::BTreeMap<String, Vec<u8>>,
+        commit: &str,
+    ) -> Result<(Vec<Packaged>, Value), String> {
+        if !hex(commit, 40) {
+            return Err(invalid("invalid source identity"));
+        }
+        let baseline: Value =
+            serde_json::from_slice(INVENTORY).map_err(|_| invalid("invalid compiled inventory"))?;
+        let known = baseline["nodes"]
+            .as_array()
+            .ok_or_else(|| invalid("invalid compiled inventory"))?;
+        let mut definitions = std::collections::BTreeMap::new();
+        let mut registry = Registry::new();
+        diy_ime2_nodes::register_nodes(&mut registry)
+            .map_err(|_| invalid("official registry unavailable"))?;
+        for definition in registry.definitions() {
+            let entry = known
+                .iter()
+                .find(|n| {
+                    n["definition"]["kind"] == *definition.kind
+                        && n["registered"] == true
+                        && n["classification"] != "system"
+                })
+                .ok_or_else(|| invalid("missing inventory definition"))?;
+            if serde_json::to_value(definition).map_err(|_| invalid("definition encoding"))?
+                != entry["definition"]
+            {
+                return Err(invalid(
+                    "registered definition differs from frozen inventory",
+                ));
+            }
+            let class = entry["classification"].as_str().unwrap_or("").to_owned();
+            let status = entry["status"].as_str().unwrap_or("").to_owned();
+            definitions.insert(definition.kind.clone(), (definition.clone(), class, status));
+        }
+        if definitions.len() != 48 {
+            return Err(invalid("official registered inventory differs"));
+        }
+        let mut adopted = Registry::new();
+        diy_ime2_nodes::opt_in::register_adopted(&mut adopted)
+            .map_err(|_| invalid("adopted registry unavailable"))?;
+        for definition in adopted.definitions() {
+            if definition.version != 1
+                || definitions
+                    .insert(
+                        definition.kind.clone(),
+                        (definition.clone(), "primitive".into(), "adopted".into()),
+                    )
+                    .is_some()
+            {
+                return Err(invalid("adopted registry differs"));
+            }
+        }
+        if definitions.len() != 56 {
+            return Err(invalid("approved inventory differs"));
+        }
+        let releases = releases(ledger)?;
+        if releases.len() != definitions.len()
+            || releases
+                .iter()
+                .zip(definitions.keys())
+                .any(|(release, kind)| &release.kind != kind)
+            || modules.len() != releases.len()
+        {
+            return Err(invalid(
+                "release ledger and modules must list exactly the approved kinds",
+            ));
+        }
+        let mut result = Vec::new();
+        let mut total = 0usize;
+        for release in releases {
+            let kind = &release.kind;
+            let (definition, class, status) = &definitions[kind];
+            let module = modules
+                .get(kind)
+                .ok_or_else(|| invalid("module missing for a ledger kind"))?;
+            if module.len() != release.module_bytes
+                || !module.starts_with(b"\0asm\x01\0\0\0")
+                || digest(module)? != release.module_sha256
+            {
+                return Err(format!(
+                    "module of {kind} differs from the release ledger; update the ledger"
+                ));
+            }
+            let package_id = format!("official.{kind}");
+            let capabilities = if kind == "text.dictionary-exact" {
+                json!([{"id":"dictionary.read","binding":"dictionary"}])
+            } else {
+                json!([])
+            };
+            let manifest = encode(
+                &json!({"packageId":package_id,"version":release.version,"displayName":kind,"runtime":"wasm32","guestApiVersion":1,"node":definition,"moduleSha256":release.module_sha256,"capabilities":capabilities}),
+            )?;
+            if manifest.len() > MAX_MANIFEST {
+                return Err(invalid("official manifest exceeds limit"));
+            }
+            let bytes = frame(&manifest, module)?;
+            let package_sha256 = digest(&bytes)?;
+            if release
+                .package_sha256
+                .as_ref()
+                .is_some_and(|expected| *expected != package_sha256)
+            {
+                return Err(format!(
+                    "package of {kind} differs from the release ledger; update the ledger"
+                ));
+            }
+            total = total
+                .checked_add(bytes.len())
+                .ok_or_else(|| invalid("aggregate length overflow"))?;
+            if total > MAX_TOTAL {
+                return Err(invalid("distribution exceeds aggregate limit"));
+            }
+            let file = format!("{kind}.diynode");
+            let info = json!({"file":file,"packageId":package_id,"version":release.version,"sha256":package_sha256,"bytes":bytes.len(),"kind":kind,"nodeVersion":definition.version,"classification":class,"status":status,"module":{"sha256":release.module_sha256,"bytes":module.len(),"guestApiVersion":1}});
+            result.push((
+                Item {
+                    file,
+                    manifest,
+                    info,
+                },
+                module.clone(),
+            ));
+        }
+        let index = json!({"formatVersion":2,"source":{"repository":"pitapa79/DIY_IME_node","commit":commit,"cargoLockSha256":digest(LOCK)?,"migrationProvenanceSha256":digest(PROVENANCE)?,"inventorySha256":digest(INVENTORY)?,"releaseLedgerSha256":digest(ledger)?},"packageBytes":total,"packages":result.iter().map(|(i,_)|&i.info).collect::<Vec<_>>()});
+        Ok((result, index))
+    }
+    #[cfg(feature = "adopted-optional")]
+    fn independent(
+        ledger: &Path,
+        modules: &Path,
+        commit: &str,
+        output: &Path,
+    ) -> Result<Value, String> {
+        let mut ledger_bytes = Vec::new();
+        File::open(ledger)
+            .and_then(|f| {
+                f.take(MAX_MANIFEST as u64 + 1)
+                    .read_to_end(&mut ledger_bytes)
+            })
+            .map_err(|_| invalid("release ledger unavailable"))?;
+        let mut loaded = std::collections::BTreeMap::new();
+        for release in releases(&ledger_bytes)? {
+            let mut module = Vec::new();
+            File::open(modules.join(format!("{}.wasm", release.kind)))
+                .and_then(|f| f.take(MAX_MODULE as u64 + 1).read_to_end(&mut module))
+                .map_err(|_| format!("module of {} unavailable", release.kind))?;
+            loaded.insert(release.kind, module);
+        }
+        let (items, index) = independent_items(&ledger_bytes, &loaded, commit)?;
+        let parent = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let parent = parent
+            .canonicalize()
+            .map_err(|_| invalid("output parent unavailable"))?;
+        let name = output
+            .file_name()
+            .filter(|n| output_name(n))
+            .ok_or_else(|| invalid("invalid output name"))?;
+        let target = parent.join(name);
+        if target.exists() || fs::symlink_metadata(&target).is_ok() {
+            return Err(invalid("output already exists; refusing overwrite"));
+        }
+        let mut staged = Staged::new(&parent)?;
+        for (item, module) in &items {
+            staged.write(&item.file, &frame(&item.manifest, module)?)?;
+        }
+        staged.write("node-release-index.json", &encode(&index)?)?;
+        staged.publish(&parent, &target)?;
+        Ok(index)
+    }
+    #[cfg(not(feature = "adopted-optional"))]
+    fn run_independent(_: &[std::ffi::OsString]) -> Result<(), String> {
+        Err(invalid(
+            "independent releases need the adopted-optional feature",
+        ))
+    }
+    #[cfg(feature = "adopted-optional")]
+    fn run_independent(args: &[std::ffi::OsString]) -> Result<(), String> {
+        let [_, ledger, modules, commit, output] = args else {
+            return Err(invalid(
+                "usage: official_packages --independent LEDGER MODULE_DIRECTORY SOURCE_COMMIT NEW_OUTPUT_DIRECTORY",
+            ));
+        };
+        let commit = commit
+            .to_str()
+            .ok_or_else(|| invalid("invalid source argument"))?;
+        let index = independent(
+            Path::new(ledger),
+            Path::new(modules),
+            commit,
+            Path::new(output),
+        )?;
+        println!(
+            "{}",
+            json!({"packages":index["packages"].as_array().map(Vec::len),"sourceCommit":commit,"indexSha256":digest(&encode(&index)?)?})
+        );
+        Ok(())
+    }
     pub fn run() -> Result<(), String> {
         let args: Vec<_> = std::env::args_os().skip(1).collect();
+        if args.first().is_some_and(|mode| mode == "--independent") {
+            return run_independent(&args);
+        }
         let distribution = match args.as_slice() {
             [_, _, _, _] => Distribution::Bundled,
             [_, _, _, _, mode] if mode == "--adopted-optional" => Distribution::Optional,
@@ -447,6 +720,74 @@ mod producer {
             ] {
                 assert!(items(module, &hash, &commit, Distribution::Bundled).is_err());
             }
+        }
+        #[cfg(feature = "adopted-optional")]
+        #[test]
+        fn independent_packages_follow_the_ledger_and_ignore_the_source_commit() {
+            let mut registry = Registry::new();
+            diy_ime2_nodes::register_nodes(&mut registry).unwrap();
+            diy_ime2_nodes::opt_in::register_adopted(&mut registry).unwrap();
+            let kinds: BTreeSet<String> = registry.definitions().map(|d| d.kind.clone()).collect();
+            assert_eq!(kinds.len(), 56);
+            let modules: std::collections::BTreeMap<_, _> = kinds
+                .iter()
+                .map(|kind| {
+                    let mut module = b" asm   ".to_vec();
+                    module.extend_from_slice(kind.as_bytes());
+                    (kind.clone(), module)
+                })
+                .collect();
+            let ledger = |package: &dyn Fn(&str) -> Value, version: &dyn Fn(&str) -> String| {
+                let releases: Vec<Value> = modules
+                    .iter()
+                    .map(|(kind, module)| {
+                        json!({"kind":kind,"version":version(kind),"features":[],"moduleSha256":digest(module).unwrap(),"moduleBytes":module.len(),"packageSha256":package(kind),"packageBytes":null})
+                    })
+                    .collect();
+                encode(&json!({"formatVersion":1,"releases":releases})).unwrap()
+            };
+            let draft = ledger(&|_| Value::Null, &|_| "0.2.0".into());
+            let (first, index) = independent_items(&draft, &modules, &"a".repeat(40)).unwrap();
+            let (second, other) = independent_items(&draft, &modules, &"b".repeat(40)).unwrap();
+            assert_eq!(index["packages"], other["packages"]);
+            assert_ne!(index["source"], other["source"]);
+            assert_eq!(first.len(), 56);
+            for ((one, module), (two, _)) in first.iter().zip(&second) {
+                assert_eq!(one.manifest, two.manifest);
+                let manifest: Value = serde_json::from_slice(&one.manifest).unwrap();
+                assert_eq!(manifest["version"], "0.2.0");
+                assert_eq!(manifest["moduleSha256"], digest(module).unwrap());
+            }
+            let hashes: std::collections::BTreeMap<String, String> = index["packages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| {
+                    (
+                        p["kind"].as_str().unwrap().into(),
+                        p["sha256"].as_str().unwrap().into(),
+                    )
+                })
+                .collect();
+            let pinned = ledger(&|kind| json!(hashes[kind]), &|_| "0.2.0".into());
+            assert!(independent_items(&pinned, &modules, &"c".repeat(40)).is_ok());
+            // A version change without a ledger package update is refused.
+            let moved = ledger(&|kind| json!(hashes[kind]), &|kind| {
+                if kind == "text.stringify" {
+                    "0.2.1".into()
+                } else {
+                    "0.2.0".into()
+                }
+            });
+            assert!(independent_items(&moved, &modules, &"c".repeat(40)).is_err());
+            // A changed module is refused until the ledger names it.
+            let mut changed = modules.clone();
+            changed.get_mut("text.stringify").unwrap().push(0);
+            assert!(independent_items(&pinned, &changed, &"c".repeat(40)).is_err());
+            let mut missing = modules.clone();
+            missing.remove("text.stringify");
+            assert!(independent_items(&draft, &missing, &"c".repeat(40)).is_err());
+            assert!(independent_items(&draft, &modules, "not-source").is_err());
         }
         #[test]
         fn completed_directory_is_published_once_and_existing_files_are_preserved() {

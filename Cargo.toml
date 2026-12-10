@@ -57,3 +57,7 @@ path = "dev/appcontainer-worker-probe.rs"
 [[example]]
 name = "official_packages"
 path = "dev/official-packages.rs"
+
+# Per-kind release selection (docs/independent-node-releases.md).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(diyime_select)', 'cfg(diyime_kind, values(any()))'] }

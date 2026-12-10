@@ -12,7 +12,7 @@ concurrency:
 jobs:
   windows-nodes:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     defaults:
       run:
         shell: pwsh
@@ -101,22 +101,25 @@ jobs:
             target/dictionary-integration/summary.json
           if-no-files-found: error
           retention-days: 30
-      - name: Verify trial manifest byte preservation
-        run: node --test scripts/probe-independent-packages.test.mjs
-      - name: Compare independent Wasm trial packages
+      - name: Release ledger unit tests
+        run: node --test scripts/build-node-releases.test.mjs
+      - name: Build and verify independent Node releases
         run: |
-          $env:DIYIME2_ISOLATION_PROBE = Join-Path $env:GITHUB_WORKSPACE 'target/official-build/debug/examples/appcontainer_worker_probe.exe'
-          $env:DIYIME2_WASM_PROBE = Join-Path $env:GITHUB_WORKSPACE 'target/official-build/debug/examples/wasm_runtime_probe.exe'
+          $probe = Join-Path $env:GITHUB_WORKSPACE 'target/official-build/debug/examples/wasm_runtime_probe.exe'
+          $isolation = Join-Path $env:GITHUB_WORKSPACE 'target/official-build/debug/examples/appcontainer_worker_probe.exe'
           $dll = Join-Path $env:GITHUB_WORKSPACE 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api/lib/wasmtime.dll'
-          node scripts/probe-independent-packages.mjs target/independent-trial target/official-nodes target/optional-nodes $dll $env:GITHUB_SHA
+          node scripts/build-node-releases.mjs --commit $env:GITHUB_SHA --output target/node-releases --runtime-dll $dll --probe $probe --isolation-probe $isolation --isolation-test
           exit $LASTEXITCODE
-      - name: Preserve trial packages for the Main comparison
+      - name: Preserve independent Node releases for Main integration
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, verified upstream tag
         with:
-          name: independent-wasm-trial-${{ github.sha }}
-          path: target/independent-trial/artifacts/
+          name: node-releases-${{ github.sha }}
+          path: |
+            target/node-releases/
+            target/node-releases.build-receipt.json
           if-no-files-found: error
           retention-days: 30
+          compression-level: 9
       - name: Source provenance
         if: always()
         run: |
