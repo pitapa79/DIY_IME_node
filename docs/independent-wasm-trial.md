@@ -1,5 +1,7 @@
 # 独立 Wasm パッケージの試作
 
+> **完了（記録）**: 本体 #290（PR #296）の比較でノード別Wasmが選ばれ、製品用の生成は[独立リリース](independent-node-releases.md)に移った。試作の生成スクリプト `scripts/probe-independent-packages.mjs` は、ソースのディスパッチ表を書き換える方式だったため削除した（コミット `a453ca2` の履歴に残る）。CI での試作の生成も終了した。
+
 [Node #135](https://github.com/pitapa79/DIY_IME_node/issues/135) は、本体の[設計](https://github.com/pitapa79/DIY_IME/blob/main/docs/independent-node-distribution-design.md)に従い、同一ソースの共通モジュール、機能別パック、ノード別モジュールを、本体の比較用に作る。
 
 - 共通版には既存の `adopted-optional` ビルドを使う。機能別版の基本操作、かな・辞書、任意配布の各パックと、同じ10 kind のノード別版を作る。

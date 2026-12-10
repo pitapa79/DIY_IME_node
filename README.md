@@ -37,6 +37,8 @@ CLIのdiy-ime2 binaryはtests/support/cli.rsの検査用Hostです。アプリ�
 
 公式48パッケージの生成・検証・source receiptは[配布データ生成](docs/official-node-packages.md)を参照してください。本体への同梱・既定切替は完了済みです。
 
+ノードごとに独立した Wasm とパッケージを作る製品用の生成と、版を記録する台帳 `releases/node-releases.json` は[独立リリース](docs/independent-node-releases.md)を参照してください。ノードを変更したら台帳も更新します。
+
 ## 追加の実験ノード
 
 [承認済み8件の任意配布](docs/optional-node-packages.md)は専用のビルドで生成します。既定同梱48件と開発用 opt-in の手順はそれぞれ以下の構成を使います。

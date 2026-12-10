@@ -81,7 +81,7 @@ impl PrepareResources for Snapshots {
         Ok(Arc::from(bytes.as_slice()))
     }
 }
-
+#[cfg(not(diyime_select))]
 fn make_node(kind: &str, version: u32) -> Result<Box<dyn Node>, CoreError> {
     match (kind, version) {
         ("demo.branch", 1) => Ok(Box::new(crate::compat::demo::Branch)),
@@ -544,3 +544,12 @@ pub(crate) fn artifact_outputs(
 ) -> Result<Value, CoreError> {
     outputs(definition, values)
 }
+
+// Independent per-kind releases (docs/independent-node-releases.md). Appended
+// after all other code so that the default build's source locations do not
+// move. A per-kind build passes `--cfg diyime_select --cfg diyime_kind="<kind>"`
+// to this crate only, and the table compiles just that kind.
+#[cfg(any(diyime_select, test))]
+mod registry;
+#[cfg(diyime_select)]
+use registry::make_node;
