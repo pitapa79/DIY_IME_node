@@ -33,7 +33,7 @@ bench = false
 
 [workspace]
 resolver = "3"
-members = ["sdk/runtime", "sdk/wasm-resource-sdk", "wasm/dictionary-artifact"]
+members = ["sdk/runtime", "sdk/wasm-resource-sdk", "wasm/dictionary-artifact", "wasm/zenzai-convert"]
 default-members = ["."]
 
 [lib]

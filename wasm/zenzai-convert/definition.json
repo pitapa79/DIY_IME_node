@@ -1,0 +1,76 @@
+{
+  "configSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "maxTokens": {
+        "maximum": 256,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "defaultConfig": {
+    "maxTokens": 64
+  },
+  "inputs": [
+    {
+      "port": {
+        "dataType": {
+          "id": "text-packet",
+          "version": 1
+        },
+        "id": "reading",
+        "language": null,
+        "root": "text"
+      },
+      "required": true
+    },
+    {
+      "port": {
+        "dataType": {
+          "id": "text-packet",
+          "version": 1
+        },
+        "id": "draft",
+        "language": null,
+        "root": "text"
+      },
+      "required": false
+    },
+    {
+      "port": {
+        "dataType": {
+          "id": "text-packet",
+          "version": 1
+        },
+        "id": "context",
+        "language": null,
+        "root": "text"
+      },
+      "required": false
+    }
+  ],
+  "kind": "text.zenzai-convert",
+  "outputs": [
+    {
+      "dataType": {
+        "id": "text-packet",
+        "version": 1
+      },
+      "id": "out",
+      "language": null,
+      "root": "text"
+    },
+    {
+      "dataType": {
+        "id": "text-packet",
+        "version": 1
+      },
+      "id": "candidates",
+      "language": null,
+      "root": "choice"
+    }
+  ],
+  "version": 1
+}

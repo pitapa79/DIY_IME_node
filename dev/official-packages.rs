@@ -365,6 +365,23 @@ mod producer {
         staged.publish(&parent, &target)?;
         Ok(index)
     }
+    /// Approved service Nodes that live in their own crates, with the
+    /// definition their module answers (checked by the crate's own tests).
+    #[cfg(feature = "adopted-optional")]
+    const SERVICE_DEFINITIONS: &[(&str, &[u8])] = &[(
+        "text.zenzai-convert",
+        include_bytes!("../wasm/zenzai-convert/definition.json"),
+    )];
+    /// The authority each independent release requests. Every other kind requests none.
+    #[cfg(feature = "adopted-optional")]
+    fn release_capabilities(kind: &str) -> Value {
+        match kind {
+            "text.dictionary-exact" => json!([{"id":"dictionary.read","binding":"dictionary"}]),
+            // Local inference only (pitapa79/DIY_IME #310); the Host asks for separate consent.
+            "text.zenzai-convert" => json!([{"id":"inference.use","binding":"zenz"}]),
+            _ => json!([]),
+        }
+    }
     #[cfg(feature = "adopted-optional")]
     /// One approved independent release from `releases/node-releases.json`.
     struct Release {
@@ -467,7 +484,10 @@ mod producer {
             }
             let class = entry["classification"].as_str().unwrap_or("").to_owned();
             let status = entry["status"].as_str().unwrap_or("").to_owned();
-            definitions.insert(definition.kind.clone(), (definition.clone(), class, status));
+            definitions.insert(
+                definition.kind.clone(),
+                (entry["definition"].clone(), class, status),
+            );
         }
         if definitions.len() != 48 {
             return Err(invalid("official registered inventory differs"));
@@ -476,18 +496,34 @@ mod producer {
         diy_ime2_nodes::opt_in::register_adopted(&mut adopted)
             .map_err(|_| invalid("adopted registry unavailable"))?;
         for definition in adopted.definitions() {
+            let value =
+                serde_json::to_value(definition).map_err(|_| invalid("definition encoding"))?;
             if definition.version != 1
                 || definitions
                     .insert(
                         definition.kind.clone(),
-                        (definition.clone(), "primitive".into(), "adopted".into()),
+                        (value, "primitive".into(), "adopted".into()),
                     )
                     .is_some()
             {
                 return Err(invalid("adopted registry differs"));
             }
         }
-        if definitions.len() != 56 {
+        // Service Nodes built from their own crates. The release build proves
+        // that the actual module answers with exactly this definition.
+        for (kind, definition) in SERVICE_DEFINITIONS {
+            let value: Value = serde_json::from_slice(definition)
+                .map_err(|_| invalid("invalid service definition"))?;
+            if value["kind"] != *kind
+                || value["version"] != 1
+                || definitions
+                    .insert((*kind).into(), (value, "service".into(), "adopted".into()))
+                    .is_some()
+            {
+                return Err(invalid("service definition differs"));
+            }
+        }
+        if definitions.len() != 57 {
             return Err(invalid("approved inventory differs"));
         }
         let releases = releases(ledger)?;
@@ -519,11 +555,7 @@ mod producer {
                 ));
             }
             let package_id = format!("official.{kind}");
-            let capabilities = if kind == "text.dictionary-exact" {
-                json!([{"id":"dictionary.read","binding":"dictionary"}])
-            } else {
-                json!([])
-            };
+            let capabilities = release_capabilities(kind);
             let manifest = encode(
                 &json!({"packageId":package_id,"version":release.version,"displayName":kind,"runtime":"wasm32","guestApiVersion":1,"node":definition,"moduleSha256":release.module_sha256,"capabilities":capabilities}),
             )?;
@@ -548,7 +580,7 @@ mod producer {
                 return Err(invalid("distribution exceeds aggregate limit"));
             }
             let file = format!("{kind}.diynode");
-            let info = json!({"file":file,"packageId":package_id,"version":release.version,"sha256":package_sha256,"bytes":bytes.len(),"kind":kind,"nodeVersion":definition.version,"classification":class,"status":status,"module":{"sha256":release.module_sha256,"bytes":module.len(),"guestApiVersion":1}});
+            let info = json!({"file":file,"packageId":package_id,"version":release.version,"sha256":package_sha256,"bytes":bytes.len(),"kind":kind,"nodeVersion":definition["version"],"classification":class,"status":status,"module":{"sha256":release.module_sha256,"bytes":module.len(),"guestApiVersion":1}});
             result.push((
                 Item {
                     file,
@@ -727,8 +759,14 @@ mod producer {
             let mut registry = Registry::new();
             diy_ime2_nodes::register_nodes(&mut registry).unwrap();
             diy_ime2_nodes::opt_in::register_adopted(&mut registry).unwrap();
-            let kinds: BTreeSet<String> = registry.definitions().map(|d| d.kind.clone()).collect();
-            assert_eq!(kinds.len(), 56);
+            let mut kinds: BTreeSet<String> =
+                registry.definitions().map(|d| d.kind.clone()).collect();
+            kinds.extend(
+                SERVICE_DEFINITIONS
+                    .iter()
+                    .map(|(kind, _)| (*kind).to_owned()),
+            );
+            assert_eq!(kinds.len(), 57);
             let modules: std::collections::BTreeMap<_, _> = kinds
                 .iter()
                 .map(|kind| {
@@ -751,13 +789,23 @@ mod producer {
             let (second, other) = independent_items(&draft, &modules, &"b".repeat(40)).unwrap();
             assert_eq!(index["packages"], other["packages"]);
             assert_ne!(index["source"], other["source"]);
-            assert_eq!(first.len(), 56);
+            assert_eq!(first.len(), 57);
             for ((one, module), (two, _)) in first.iter().zip(&second) {
                 assert_eq!(one.manifest, two.manifest);
                 let manifest: Value = serde_json::from_slice(&one.manifest).unwrap();
                 assert_eq!(manifest["version"], "0.2.0");
                 assert_eq!(manifest["moduleSha256"], digest(module).unwrap());
+                assert_eq!(
+                    manifest["capabilities"],
+                    release_capabilities(manifest["node"]["kind"].as_str().unwrap())
+                );
             }
+            let zenzai = first
+                .iter()
+                .find(|(item, _)| item.file == "text.zenzai-convert.diynode")
+                .unwrap();
+            assert_eq!(zenzai.0.info["classification"], "service");
+            assert_eq!(zenzai.0.info["nodeVersion"], 1);
             let hashes: std::collections::BTreeMap<String, String> = index["packages"]
                 .as_array()
                 .unwrap()

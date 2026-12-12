@@ -520,6 +520,15 @@
    "moduleBytes": 416358,
    "packageSha256": "066c140fc21000216b59a8e5de73e7c0120bc86b4d238c0306ab673198c74bc5",
    "packageBytes": 416955
+  },
+  {
+   "kind": "text.zenzai-convert",
+   "version": "0.2.0",
+   "features": [],
+   "moduleSha256": "6cc060193c4949e6a774ecbb3e3460c7aa43890b1b074802a1adc5f75f875ed4",
+   "moduleBytes": 456664,
+   "packageSha256": "6cc7f995388cd4600681f6ee11f4488e13e7be02fe35edb615570b4fbc796be2",
+   "packageBytes": 457735
   }
  ]
 }
