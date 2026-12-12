@@ -1,6 +1,6 @@
-# 実験ノード `text.zenzai-convert`（opt-in・未採用）
+# ノード `text.zenzai-convert`（任意配布）
 
-Node Issue [#140](https://github.com/pitapa79/DIY_IME_node/issues/140)。本体 [#311](https://github.com/pitapa79/DIY_IME/issues/311)（親 #309）。正式採用・既定同梱ではない、独立した Wasm の実験ノード。標準の48ノードの登録・公式パッケージは変更しない。
+Node Issue [#140](https://github.com/pitapa79/DIY_IME_node/issues/140)。本体 [#311](https://github.com/pitapa79/DIY_IME/issues/311)（親 #309）。独立したクレートの Wasm ノード。メンテナーは2026-12-12に、Editorから導入できる任意配布にすることを承認した（既定同梱ではない）。標準ノードの登録とほかの kind のリリースは変わらない。
 
 ## 役割
 
@@ -27,11 +27,9 @@ Zenzai 型のかな漢字変換。辞書などが作った下書きを、本体�
 
 ## パッケージ
 
-マニフェストで `{"id":"inference.use","binding":"zenz"}` を宣言する。本体のホストに同名の推論の束縛（登録済みモデルのSHA-256）が設定され、利用者が「推論の利用」に同意したときだけ使える。
+[ノードの独立リリース](independent-node-releases.md)の台帳に `text.zenzai-convert` として載り、CI が `official.text.zenzai-convert` の DIY2NODE パッケージを作る。マニフェストは `{"id":"inference.use","binding":"zenz"}` だけを宣言する。本体のホストに同名の推論の束縛（登録済みモデルのSHA-256）が設定され、利用者が「推論の利用」に同意したときだけ使える。
 
-```powershell
-cargo build --locked -p diyime2-zenzai-convert-guest --release --target wasm32-unknown-unknown --target-dir target/zenzai-convert
-```
+このノードはディスパッチ表（`registry.rs`）を使わず、自分のクレートを kind の選択なしでビルドする（`scripts/build-node-releases.mjs` の `SERVICE_CRATES`）。パッケージの `node` には [`wasm/zenzai-convert/definition.json`](../wasm/zenzai-convert/definition.json) を入れる。この内容がクレートの定義と同じことは単体テストで、実際の Wasm が同じ定義を答えることはリリースのビルドで確かめる。
 
 ## 検査
 
@@ -42,4 +40,4 @@ cargo build --locked -p diyime2-zenzai-convert-guest --release --target wasm32-u
 
 - 文節ごとの候補とスコア（本体 #307 の文節ツリー表示用の `segments`）。
 - 下書きを複数（Choice）受け取って検証する方式と、Zenzai本来の「辞書を制約付きで引き直す」反復。
-- 正式採用・既定同梱・公式パッケージ化（メンテナーの判断事項）。
+- 既定同梱（メンテナーの判断事項）。

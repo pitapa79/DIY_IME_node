@@ -340,6 +340,17 @@ mod tests {
         }
     }
 
+    /// The release producer packages `definition.json`; it must be what the module answers.
+    #[test]
+    fn packaged_definition_is_the_module_definition() {
+        let packaged: Value = serde_json::from_str(include_str!("../definition.json")).unwrap();
+        let actual = serde_json::to_value(ZenzaiConvert.definition()).unwrap();
+        if std::env::var_os("ZENZAI_PRINT_DEFINITION").is_some() {
+            println!("{}", serde_json::to_string_pretty(&actual).unwrap());
+        }
+        assert_eq!(packaged, actual);
+    }
+
     #[test]
     fn prompt_uses_katakana_reading_and_bounded_left_context() {
         assert_eq!(to_katakana("きょうはa"), "キョウハa");

@@ -24,6 +24,14 @@ const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const SEMVER = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 const KIND = /^[a-z0-9][a-z0-9.-]{0,126}[a-z0-9]$/;
 const FEATURES = new Set(['adopted-optional']);
+// Approved service Nodes that live in their own crate (Node #140). They are built
+// without the kind selection and request the authority listed here.
+export const SERVICE_CRATES = {
+  'text.zenzai-convert': {
+    package: 'diyime2-zenzai-convert-guest', wasm: 'diyime2_zenzai_convert_guest.wasm',
+    capabilities: [{ id: 'inference.use', binding: 'zenz' }],
+  },
+};
 
 export function readLedger(bytes) {
   const ledger = JSON.parse(bytes);
@@ -90,18 +98,20 @@ function registryPath() {
 
 // Build one kind into `modules/<kind>.wasm` from the source tree at `source`.
 export function buildKind(source, target, kind, features, modules) {
+  const service = SERVICE_CRATES[kind];
+  assert(!service || !features.length, `${kind}: a service crate takes no features`);
   // `cargo rustc` gives the cfg to this crate only, so dependencies stay shared
   // between kinds and the default build (no cfg) is untouched.
   run('cargo', ['rustc', '--locked', '--release', '--lib', '--target', 'wasm32-unknown-unknown',
     '--target-dir', target, ...(features.length ? ['--features', features.join(',')] : []),
-    '--', '--cfg', 'diyime_select', '--cfg', `diyime_kind="${kind}"`], {
+    ...(service ? ['-p', service.package] : ['--', '--cfg', 'diyime_select', '--cfg', `diyime_kind="${kind}"`])], {
     cwd: source,
     env: {
       ...process.env, CARGO_INCREMENTAL: '0', RUSTFLAGS: '',
       CARGO_ENCODED_RUSTFLAGS: [`--remap-path-prefix=${source}=source`, `--remap-path-prefix=${registryPath()}=registry`].join('\x1f'),
     },
   });
-  const module = readFileSync(join(target, 'wasm32-unknown-unknown', 'release', 'diy_ime2_nodes.wasm'));
+  const module = readFileSync(join(target, 'wasm32-unknown-unknown', 'release', service?.wasm ?? 'diy_ime2_nodes.wasm'));
   const text = module.toString('latin1').toLowerCase();
   for (const path of [source, registryPath()]) {
     for (const form of [path, path.replaceAll('\\', '/')]) {
@@ -292,6 +302,8 @@ function main(argv) {
     if (release.kind === 'text.dictionary-exact') {
       dictionary++;
       assert.deepEqual(manifest.capabilities, [{ id: 'dictionary.read', binding: 'dictionary' }]);
+    } else if (SERVICE_CRATES[release.kind]) {
+      assert.deepEqual(manifest.capabilities, SERVICE_CRATES[release.kind].capabilities, `${release.kind} authority`);
     } else {
       assert.deepEqual(manifest.capabilities, [], `${release.kind} requests no authority`);
     }

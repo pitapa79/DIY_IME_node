@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { INITIAL_VERSION, bumpPatch, encodeLedger, ledgerPath, planLedger, readLedger } from './build-node-releases.mjs';
+import { INITIAL_VERSION, SERVICE_CRATES, bumpPatch, encodeLedger, ledgerPath, planLedger, readLedger } from './build-node-releases.mjs';
 
 const hash = (c) => c.repeat(64);
 const release = (kind, version, module, extra = {}) => ({
@@ -13,7 +13,8 @@ test('committed ledger is canonical and lists every approved kind once', () => {
   const bytes = readFileSync(ledgerPath, 'utf8');
   const ledger = readLedger(bytes);
   assert.equal(encodeLedger(ledger), bytes.replaceAll('\r\n', '\n'));
-  assert.equal(ledger.releases.length, 56);
+  assert.equal(ledger.releases.length, 57);
+  assert.deepEqual(ledger.releases.filter((r) => SERVICE_CRATES[r.kind]).map((r) => r.kind), Object.keys(SERVICE_CRATES));
   const optional = ledger.releases.filter((r) => r.features.includes('adopted-optional'));
   assert.equal(optional.length, 8);
 });
