@@ -144,6 +144,8 @@ dispatch! {
     #[cfg(feature = "opt-in-nodes")]
     "experimental.text-time-format" => crate::opt_in::text_time_format::TextTimeFormat,
     "experimental.text-trim" => crate::nodes::text_trim::TextTrim,
+    #[cfg(feature = "opt-in-nodes")]
+    "experimental.text-typo-candidates" => crate::opt_in::text_typo_candidates::TextTypoCandidates,
     #[cfg(feature = "adopted-optional")]
     "experimental.text-unicode-normalize" => crate::opt_in::text_unicode_normalize::TextUnicodeNormalize,
     #[cfg(feature = "opt-in-nodes")]

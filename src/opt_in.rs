@@ -104,6 +104,9 @@ pub mod text_symbol_notation;
 #[cfg(feature = "opt-in-nodes")]
 #[path = "nodes/text_time_format/mod.rs"]
 pub mod text_time_format;
+#[cfg(feature = "opt-in-nodes")]
+#[path = "nodes/text_typo_candidates/mod.rs"]
+pub mod text_typo_candidates;
 #[path = "nodes/text_unicode_normalize/mod.rs"]
 pub mod text_unicode_normalize;
 #[cfg(feature = "opt-in-nodes")]
@@ -157,5 +160,6 @@ pub fn register(registry: &mut Registry) -> Result<(), CoreError> {
     registry.register(text_length::TextLength)?;
     registry.register(text_script_classify::TextScriptClassify)?;
     registry.register(text_script_split::TextScriptSplit)?;
-    registry.register(text_number_unit_extract::TextNumberUnitExtract)
+    registry.register(text_number_unit_extract::TextNumberUnitExtract)?;
+    registry.register(text_typo_candidates::TextTypoCandidates)
 }
