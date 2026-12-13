@@ -9,7 +9,7 @@ use crate::test_host::{
     Candidate, ChoiceOption, Packet,
     node::{CoreError, Inputs, Node, OutputValue, PrepareResources, RunContext},
     opt_in::text_typo_candidates::{
-        KIND, MAX_STATES, RANK_PORTS, TextTypoCandidates, TypoModel, default_config,
+        KIND, Lexicon, MAX_STATES, RANK_PORTS, TextTypoCandidates, TypoModel, default_config,
     },
 };
 use serde_json::{Value, json};
@@ -128,6 +128,116 @@ fn five_issue_examples_reach_the_intended_text() {
         c["costs"]["omission"] = 0.7.into();
     }));
     assert!(rank(&cheap_omission, "konnchiha", "konnichiha").is_some());
+}
+
+const DICTIONARY: &[u8] = include_bytes!("../examples/nodes/text_typo_candidates/dictionary.tsv");
+
+fn dictionary_model(change: impl FnOnce(&mut Value)) -> TypoModel {
+    let config = config(|c| {
+        c["dictionary"] = "dictionary.tsv".into();
+        change(c);
+    });
+    model(&config).with_lexicon(Lexicon::from_tsv_bytes(DICTIONARY).unwrap())
+}
+
+/// 辞書を使うと、5種類の誤入力すべてで目的の言葉に届く（4例は最上位の訂正候補、二重打鍵は原文のまま）。
+#[test]
+fn dictionary_puts_the_intended_word_first_for_all_five_examples() {
+    let with_dictionary = dictionary_model(|_| {});
+    for (input, want) in [
+        ("nihno", "nihon"),
+        ("konnichjiha", "konnichiha"),
+        ("konmichiha", "konnichiha"),
+        ("konnchiha", "konnichiha"),
+    ] {
+        let found = with_dictionary.corrections(input);
+        assert_eq!(
+            found.first().map(|c| c.text.as_str()),
+            Some(want),
+            "{input}: {found:?}"
+        );
+        // スコアは（辞書で覆える文字数の増加 − 訂正コスト）。
+        assert!(found[0].score > 0.0, "{input}: {found:?}");
+    }
+    let found = with_dictionary.corrections("nihno");
+    assert_eq!((found[0].cost, found[0].score), (0.8, 2.2));
+    // 二重打鍵の konnnichiha は既定のローマ字表で「こ・ん・に・ち・は」と読めるため、
+    // そのままで辞書に載る。訂正は不要で、候補を出さない。
+    assert_eq!(with_dictionary.corrections("konnnichiha"), vec![]);
+    // 正しい入力は辞書で全部覆えるので、訂正候補を出さない。
+    for input in ["nihon", "konnichiha", "komichi"] {
+        assert_eq!(with_dictionary.corrections(input), vec![], "{input}");
+    }
+    // 辞書の言葉が増えない候補は出さない（辞書にない言葉は訂正しない）。
+    assert_eq!(with_dictionary.corrections("sakura"), vec![]);
+}
+
+#[test]
+fn dictionary_works_inside_a_longer_sentence_and_on_unfinished_words() {
+    let with_dictionary = dictionary_model(|_| {});
+    // 辞書にない助詞などに囲まれていても、辞書の言葉が増える訂正を選ぶ。
+    let found = with_dictionary.corrections("watashihanihnodesu");
+    assert_eq!(found[0].text, "watashihanihondesu", "{found:?}");
+    // 末尾の打ちかけ（読みの途中）は覆えているとみなし、訂正しない。
+    assert_eq!(with_dictionary.corrections("konni"), vec![]);
+    assert_eq!(with_dictionary.corrections("nihonnokonnic"), vec![]);
+    // 打ちかけの途中の誤入力は直す。
+    let found = with_dictionary.corrections("konnichj");
+    assert_eq!(found[0].text, "konnichi", "{found:?}");
+    // 覆える文字数（かな）。末尾だけは読みの接頭辞を数える。
+    let lexicon = Lexicon::from_tsv_bytes(DICTIONARY).unwrap();
+    let kana = |s: &str| s.chars().collect::<Vec<_>>();
+    assert_eq!(lexicon.coverage(&kana("にほんのこみち")), 6);
+    assert_eq!(lexicon.coverage(&kana("こんにち")), 4);
+    assert_eq!(lexicon.coverage(&kana("こんにちのは")), 0);
+    assert_eq!(lexicon.romaji_coverage(&kana("nihonha")), 3);
+    // limit は辞書で絞った後に効く。
+    let one = dictionary_model(|c| c["limit"] = 1.into());
+    assert_eq!(one.corrections("konmichiha").len(), 1);
+}
+
+#[test]
+fn dictionary_requires_prepare_and_reports_resource_errors() {
+    let with_path = config(|c| c["dictionary"] = "dictionary.tsv".into());
+    TextTypoCandidates.validate_config(&with_path).unwrap();
+    let error = run(&with_path, data("nihno")).unwrap_err();
+    assert_eq!(error.code, "dictionary-not-prepared");
+    for bad in [
+        json!(""),
+        json!(5),
+        json!(["dictionary.tsv"]),
+        json!("a\u{0}b"),
+    ] {
+        let bad = config(|c| c["dictionary"] = bad.clone());
+        assert_eq!(
+            TextTypoCandidates.validate_config(&bad).unwrap_err().code,
+            "invalid-config"
+        );
+    }
+    struct Fails(&'static str);
+    impl PrepareResources for Fails {
+        fn read(&mut self, _: &str, _: usize) -> Result<Arc<[u8]>, CoreError> {
+            Err(CoreError::new(self.0, "fails"))
+        }
+    }
+    for (code, want) in [
+        ("resource-unavailable", "dictionary-path"),
+        ("resource-limit", "dictionary-limit"),
+        ("resource-read", "dictionary-read"),
+    ] {
+        let error = TextTypoCandidates
+            .prepare(&with_path, &mut Fails(code))
+            .err()
+            .unwrap();
+        assert_eq!(error.code, want);
+    }
+    struct Broken;
+    impl PrepareResources for Broken {
+        fn read(&mut self, _: &str, _: usize) -> Result<Arc<[u8]>, CoreError> {
+            Ok(Arc::from(b"not a dictionary".as_slice()))
+        }
+    }
+    assert!(TextTypoCandidates.prepare(&with_path, &mut Broken).is_err());
 }
 
 #[test]
@@ -476,6 +586,15 @@ mod graph {
         );
         // 原文が辞書にあれば、訂正候補より原文が優先される（減点のため）。
         assert_eq!(convert(&mut engine, 6, "komichi").as_deref(), Some("小道"));
+        // 辞書を使うので、置換・打ち漏れも直る。
+        assert_eq!(
+            convert(&mut engine, 7, "konmichiha").as_deref(),
+            Some("今日は")
+        );
+        assert_eq!(
+            convert(&mut engine, 8, "konnchiha").as_deref(),
+            Some("今日は")
+        );
     }
 
     #[test]
@@ -492,10 +611,17 @@ mod graph {
     #[ignore = "timing report; run manually"]
     fn timing_report_with_and_without_correction() {
         let sentence = "konnichihawatashihanihonnnogakuseidesukyouhaiitenkidesune";
+        let with_dictionary = |edits: u64| {
+            config(|c| {
+                c["maxEdits"] = edits.into();
+                c["dictionary"] = "dictionary.tsv".into();
+            })
+        };
         let cases = [
             ("maxEdits=0", Some(config(|c| c["maxEdits"] = 0.into()))),
-            ("default(maxEdits=1)", None),
-            ("maxEdits=2", Some(config(|c| c["maxEdits"] = 2.into()))),
+            ("maxEdits=1 no dictionary", Some(default_config())),
+            ("maxEdits=1 dictionary", Some(with_dictionary(1))),
+            ("maxEdits=2 dictionary", Some(with_dictionary(2))),
         ];
         for (name, typo_config) in cases {
             let mut engine = engine(typo_config);

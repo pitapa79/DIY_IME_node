@@ -2,11 +2,12 @@
 //! 契約は examples/nodes/text_typo_candidates/README.md（対象Issue #144、提案 #143）。
 //!
 //! 入力文字列から「本当はこう打ちたかったのでは」という訂正候補を作り、原文と並べて
-//! スコア付きの Choice として出す。変換規則や辞書は持たない。候補の妥当性は、設定した
-//! 単位（ローマ字の音節など）へ区切れるかだけで判定し、最終的な評価は後段に任せる。
+//! スコア付きの Choice として出す。候補の妥当性は、設定した単位（ローマ字の音節など）へ
+//! 区切れるかで判定する。設定 `dictionary` に辞書（text.dictionary-exact と同じTSV）を
+//! 指定すると、候補を既定のローマ字表でかなに直し、辞書の読みで覆える文字数が原文より
+//! 増えるものだけを残して、その増加分から訂正コストを引いた値の大きい順に並べる。
 use std::{
-    cmp::Ordering,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::Arc,
 };
 
@@ -17,6 +18,10 @@ use crate::{
     node::{
         CoreError, InputPort, Inputs, Node, NodeDefinition, OutputValue, Outputs, Port,
         PrepareResources, PreparedNode, RootConstraint, RunContext,
+    },
+    nodes::{
+        dictionary_exact::{MAX_FILE_BYTES, collect_entries},
+        romaji,
     },
 };
 
@@ -175,6 +180,68 @@ impl Units {
     }
 }
 
+/// 辞書の読みの集合。候補をかなに直したとき、読みで覆える文字数を数えるのに使う。
+#[derive(Debug, Clone, Default)]
+pub struct Lexicon {
+    readings: HashSet<String>,
+    /// 読みの真の接頭辞。入力の末尾だけは打ちかけの言葉として数える。
+    prefixes: HashSet<String>,
+    max_chars: usize,
+}
+
+impl Lexicon {
+    /// text.dictionary-exact と同じ全件検証を通過した辞書から作る。
+    pub fn from_tsv_bytes(bytes: &[u8]) -> Result<Self, CoreError> {
+        let mut lexicon = Self::default();
+        for reading in collect_entries(bytes)?.into_keys() {
+            let chars: Vec<char> = reading.chars().collect();
+            lexicon.max_chars = lexicon.max_chars.max(chars.len());
+            for end in 1..chars.len() {
+                lexicon.prefixes.insert(chars[..end].iter().collect());
+            }
+            lexicon.readings.insert(reading);
+        }
+        Ok(lexicon)
+    }
+
+    /// ローマ字を既定表で確定変換したかな文字列。
+    fn kana(text: &[char]) -> Vec<char> {
+        let text: String = text.iter().collect();
+        match romaji::convert(&text, romaji::Mode::Finalize, &romaji::Config::default()) {
+            Ok(converted) => converted
+                .text
+                .chars()
+                .chain(converted.pending.chars())
+                .collect(),
+            Err(_) => text.chars().collect(),
+        }
+    }
+
+    /// かな文字列のうち、重ならない辞書の読みで覆える最大の文字数。
+    /// 末尾の区間だけは読みの接頭辞（打ちかけ）でもよい。
+    pub fn coverage(&self, kana: &[char]) -> usize {
+        let n = kana.len();
+        let mut best = vec![0usize; n + 1];
+        let mut piece = String::new();
+        for start in 0..n {
+            best[start + 1] = best[start + 1].max(best[start]);
+            piece.clear();
+            for end in start + 1..=n.min(start + self.max_chars) {
+                piece.push(kana[end - 1]);
+                if self.readings.contains(&piece) || (end == n && self.prefixes.contains(&piece)) {
+                    best[end] = best[end].max(best[start] + (end - start));
+                }
+            }
+        }
+        best[n]
+    }
+
+    /// ローマ字の文字列を変換して覆える文字数を数える。
+    pub fn romaji_coverage(&self, text: &[char]) -> usize {
+        self.coverage(&Self::kana(text))
+    }
+}
+
 /// 配列・誤入力モデルと探索設定。設定から一度だけ組み立て、実行間で共有する。
 #[derive(Debug, Clone)]
 pub struct TypoModel {
@@ -189,13 +256,19 @@ pub struct TypoModel {
     limit: usize,
     max_length: usize,
     protect_tail: usize,
+    /// 辞書の資源名。null なら辞書を使わない。
+    dictionary: Option<String>,
+    /// prepare で読み込んだ辞書。
+    lexicon: Option<Arc<Lexicon>>,
 }
 
-/// 生成した訂正候補。cost は小さいほど元の入力に近い。
+/// 生成した訂正候補。cost は小さいほど元の入力に近い。score は出力の Choice に付ける
+/// 値（大きいほど良い）で、辞書なしでは −cost、辞書ありでは（辞書で覆える文字数の増加 − cost）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Correction {
     pub text: String,
     pub cost: f64,
+    pub score: f64,
 }
 
 fn invalid(message: impl Into<String>) -> CoreError {
@@ -273,7 +346,8 @@ pub fn default_config() -> Value {
         "maxCost": 2.0,
         "limit": 16,
         "maxLength": 64,
-        "protectTail": 0
+        "protectTail": 0,
+        "dictionary": null
     })
 }
 
@@ -297,6 +371,7 @@ impl TypoModel {
                 "limit",
                 "maxLength",
                 "protectTail",
+                "dictionary",
             ],
             "config",
         )?;
@@ -424,6 +499,19 @@ impl TypoModel {
             alphabet.insert(*intended);
             alphabet.insert(*typed);
         }
+        let dictionary = match &object["dictionary"] {
+            Value::Null => None,
+            Value::String(path)
+                if !path.is_empty() && path.len() <= 4096 && !path.contains('\0') =>
+            {
+                Some(path.clone())
+            }
+            _ => {
+                return Err(invalid(
+                    "dictionary must be null or a nonempty resource name up to 4096 UTF-8 bytes",
+                ));
+            }
+        };
         Ok(Self {
             coordinates,
             pairs,
@@ -436,7 +524,20 @@ impl TypoModel {
             limit: integer(&object["limit"], "limit", 1, MAX_LIMIT)?,
             max_length: integer(&object["maxLength"], "maxLength", 1, MAX_LENGTH)?,
             protect_tail: integer(&object["protectTail"], "protectTail", 0, MAX_PROTECT_TAIL)?,
+            dictionary,
+            lexicon: None,
         })
+    }
+
+    /// 読み込んだ辞書を持たせる。辞書を使う設定では、実行前に必要。
+    pub fn with_lexicon(mut self, lexicon: Lexicon) -> Self {
+        self.lexicon = Some(Arc::new(lexicon));
+        self
+    }
+
+    /// 設定の辞書の資源名（null なら None）。
+    pub fn dictionary(&self) -> Option<&str> {
+        self.dictionary.as_deref()
     }
 
     /// `intended` を打つつもりで `typed` を押してしまう近さ。直接指定が座標より優先。
@@ -544,7 +645,7 @@ impl TypoModel {
             frontier = next_frontier.into_iter().collect();
             frontier.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         }
-        let mut found: Vec<(Vec<char>, f64)> = best
+        let found: Vec<(Vec<char>, f64)> = best
             .into_iter()
             .filter(|(text, _)| *text != original)
             .filter(|(text, _)| {
@@ -553,19 +654,41 @@ impl TypoModel {
                 })
             })
             .collect();
-        found.sort_by(|a, b| match a.1.total_cmp(&b.1) {
-            Ordering::Equal => a.0.cmp(&b.0),
-            other => other,
+        // 浮動小数の誤差で同じ候補のスコアが揺れないよう丸める。
+        let round = |value: f64| (value * 1e9).round() / 1e9;
+        let mut scored: Vec<Correction> = match &self.lexicon {
+            None => found
+                .into_iter()
+                .map(|(text, cost)| Correction {
+                    text: text.into_iter().collect(),
+                    cost: round(cost),
+                    score: if cost == 0.0 { 0.0 } else { -round(cost) },
+                })
+                .collect(),
+            Some(lexicon) => {
+                // 辞書で覆える文字数が原文より増える候補だけを残す。
+                let base = lexicon.romaji_coverage(&original);
+                found
+                    .into_iter()
+                    .filter_map(|(text, cost)| {
+                        let gain = lexicon.romaji_coverage(&text).checked_sub(base)?;
+                        (gain > 0).then(|| Correction {
+                            text: text.into_iter().collect(),
+                            cost: round(cost),
+                            score: round(gain as f64 - cost),
+                        })
+                    })
+                    .collect()
+            }
+        };
+        scored.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.cost.total_cmp(&b.cost))
+                .then_with(|| a.text.cmp(&b.text))
         });
-        found
-            .into_iter()
-            .take(self.limit)
-            .map(|(text, cost)| Correction {
-                text: text.into_iter().collect(),
-                // 浮動小数の誤差で同じ候補のスコアが揺れないよう丸める。
-                cost: (cost * 1e9).round() / 1e9,
-            })
-            .collect()
+        scored.truncate(self.limit);
+        scored
     }
 
     fn run(&self, input: Option<&OutputValue>) -> Result<Outputs, CoreError> {
@@ -589,6 +712,12 @@ impl TypoModel {
                 "this node requires a Text root",
             ));
         };
+        if self.dictionary.is_some() && self.lexicon.is_none() {
+            return Err(CoreError::new(
+                "dictionary-not-prepared",
+                "prepare the dictionary with explicit Host resources before execution",
+            ));
+        }
         let corrections = self.corrections(text);
         let text_packet = |value: &str| {
             OutputValue::Data(Arc::new(Packet::new(Candidate::Text {
@@ -608,11 +737,7 @@ impl TypoModel {
                 text: correction.text.clone(),
                 meta: None,
             },
-            score: Some(if correction.cost == 0.0 {
-                0.0
-            } else {
-                -correction.cost
-            }),
+            score: Some(correction.score),
         }));
         let mut outputs: Outputs = [(
             "out".to_owned(),
@@ -663,7 +788,7 @@ impl Node for TextTypoCandidates {
         definition.config_schema = json!({
             "type":"object",
             "additionalProperties":false,
-            "required":["layout","keys","pairs","neighborDistance","costs","units","maxEdits","maxCost","limit","maxLength","protectTail"],
+            "required":["layout","keys","pairs","neighborDistance","costs","units","maxEdits","maxCost","limit","maxLength","protectTail","dictionary"],
             "properties":{
                 "layout":{"enum":["qwerty","dvorak","onishi","custom","none"],"description":"キー配列。custom は keys の座標を使う"},
                 "keys":{"type":"object","maxProperties":MAX_KEYS,"description":"custom のときだけ。1文字→[x, y]（キー1個分が1.0）","additionalProperties":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number"}}},
@@ -675,7 +800,8 @@ impl Node for TextTypoCandidates {
                 "maxCost":{"type":"number","minimum":0,"maximum":MAX_COST},
                 "limit":{"type":"integer","minimum":1,"maximum":MAX_LIMIT},
                 "maxLength":{"type":"integer","minimum":1,"maximum":MAX_LENGTH},
-                "protectTail":{"type":"integer","minimum":0,"maximum":MAX_PROTECT_TAIL}
+                "protectTail":{"type":"integer","minimum":0,"maximum":MAX_PROTECT_TAIL},
+                "dictionary":{"type":["string","null"],"minLength":1,"description":"辞書TSVの資源名（明示Hostルート基準の相対名）。null で辞書を使わない"}
             }
         });
         definition
@@ -688,11 +814,23 @@ impl Node for TextTypoCandidates {
     fn prepare(
         &self,
         config: &Value,
-        _: &mut dyn PrepareResources,
+        resources: &mut dyn PrepareResources,
     ) -> Result<Option<Arc<dyn PreparedNode>>, CoreError> {
-        Ok(Some(Arc::new(PreparedTypoCandidates(
-            TypoModel::from_config(config)?,
-        ))))
+        let mut model = TypoModel::from_config(config)?;
+        if let Some(path) = model.dictionary() {
+            let bytes = resources.read(path, MAX_FILE_BYTES).map_err(|error| {
+                let code = match error.code.as_str() {
+                    "resource-unavailable" | "resource-path" => "dictionary-path",
+                    "resource-limit" => "dictionary-limit",
+                    "resource-read" | "resource-busy" | "resource-deadline"
+                    | "resource-platform" => "dictionary-read",
+                    _ => &error.code,
+                };
+                CoreError::new(code, error.message)
+            })?;
+            model = model.with_lexicon(Lexicon::from_tsv_bytes(&bytes)?);
+        }
+        Ok(Some(Arc::new(PreparedTypoCandidates(model))))
     }
 
     fn execute(

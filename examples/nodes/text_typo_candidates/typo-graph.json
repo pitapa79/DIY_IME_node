@@ -9,7 +9,27 @@
   {
    "id": "typo",
    "kind": "experimental.text-typo-candidates",
-   "version": 1
+   "version": 1,
+   "config": {
+    "layout": "qwerty",
+    "keys": {},
+    "pairs": [],
+    "neighborDistance": 1.5,
+    "costs": {
+     "substitution": 1.0,
+     "transposition": 0.8,
+     "omission": 1.5,
+     "doubled": 0.5,
+     "intrusion": 0.8
+    },
+    "units": "romaji",
+    "maxEdits": 1,
+    "maxCost": 2.0,
+    "limit": 16,
+    "maxLength": 64,
+    "protectTail": 0,
+    "dictionary": "dictionary.tsv"
+   }
   },
   {
    "id": "kana0",
