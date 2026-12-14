@@ -20,7 +20,7 @@ const a = data(row('語',-1),row('五',0));
 const b = data(row('語',99),row('碁',4));
 const miss = data(row('ご'));
 assert.equal(call({method:'describe'}).ok,true);
-const result = run({b,a});
+const result = run({b,a,c:{state:'noOutput'},d:{state:'noOutput'}});
 assert.equal(result.ok,true,JSON.stringify(result));
 assert.deepEqual(result.data.out.packet.root.options,[row('語',-1),row('五',0),row('碁',4)]);
 assert.deepEqual(run({a:miss,b}).data.out,b);

@@ -26,7 +26,12 @@ fn count(config: &Value) -> Result<usize, CoreError> {
 }
 
 fn combine(inputs: &Inputs, n: usize) -> Result<OutputValue, CoreError> {
-    if inputs.len() != n {
+    // The runtime materializes disconnected optional ports as NoOutput.
+    // Only ports beyond the declared arity may be omitted in a direct call.
+    if inputs.iter().any(|(id, value)| {
+        !(PORTS[..n].contains(&id.as_str())
+            || PORTS[n..].contains(&id.as_str()) && matches!(value, OutputValue::NoOutput))
+    }) {
         return Err(invalid());
     }
     let mut seen = BTreeSet::new();
