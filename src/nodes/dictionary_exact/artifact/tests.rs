@@ -307,3 +307,42 @@ fn short_reads_and_invalid_input_do_not_become_unknown_words() {
         expected.code
     );
 }
+
+#[test]
+fn windowed_search_keeps_outputs_and_bounds_host_reads() {
+    // 2,000 readings with three-way hash collisions mixed in.
+    let mut source =
+        String::from("reading\tsurface\tweight\nぃぁ\t一\t1\nあだ\t二\t2\nぁみ\t三\t3\n");
+    let readings: Vec<_> = (0..2000).map(|index| format!("よみ{index:04}")).collect();
+    for (index, reading) in readings.iter().enumerate() {
+        use std::fmt::Write as _;
+        writeln!(
+            source,
+            "{reading}\t表記{index}\t{index}\n{reading}\t別{index}\t-{index}"
+        )
+        .unwrap();
+    }
+    let mut queries: Vec<_> = readings.iter().map(String::as_str).collect();
+    queries.extend(["ぃぁ", "あだ", "ぁみ", "ぃぃ", "よみ2000", "", "未知"]);
+    let old = ExactDictionary::from_tsv_bytes(source.as_bytes()).unwrap();
+    let artifact = prepare(&config(), source.as_bytes()).unwrap();
+    let mut most = 0;
+    for query in queries {
+        let mut memory = Memory::new(artifact.clone());
+        let value = input(query);
+        assert_eq!(
+            lookup(&mut memory, &config(), &value).unwrap(),
+            old.lookup_output(&value).unwrap(),
+            "{query}"
+        );
+        assert!(memory.reads.iter().all(|(_, length)| *length <= WINDOW));
+        most = most.max(memory.reads.len());
+    }
+    // Header and path, about five halvings, one entry window, one reading
+    // with its candidates. A plain binary search needed up to 15.
+    assert!(most <= 8, "{most} reads");
+    // A small dictionary is answered from the first read.
+    let mut memory = build("a\tA\t1\nb\tB\t2");
+    lookup(&mut memory, &config(), &input("b")).unwrap();
+    assert_eq!(memory.reads, [(0, memory.bytes.len())]);
+}
