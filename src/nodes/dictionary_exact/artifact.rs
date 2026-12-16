@@ -50,9 +50,9 @@ fn u64_at(bytes: &[u8], offset: usize) -> Result<u64, CoreError> {
         .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
 }
 
-/// Bytes fetched together in one Host range read. Small enough that a reply
-/// frame fits the default 4 KiB Windows pipe buffer.
-pub(crate) const WINDOW: usize = 4064;
+/// Bytes fetched together in one Host range read: 16 KiB less frame overhead.
+/// A reply spans several default 4 KiB Windows pipe buffers.
+pub(crate) const WINDOW: usize = 16352;
 
 /// Serves later reads of one lookup from immutable bytes already fetched, so
 /// a search crosses the Host boundary fewer times. Every value is still
