@@ -338,9 +338,9 @@ fn windowed_search_keeps_outputs_and_bounds_host_reads() {
         assert!(memory.reads.iter().all(|(_, length)| *length <= WINDOW));
         most = most.max(memory.reads.len());
     }
-    // Header and path, about five halvings, one entry window, one reading
+    // Header and path, about two halvings, one entry window, one reading
     // with its candidates. A plain binary search needed up to 15.
-    assert!(most <= 8, "{most} reads");
+    assert!(most <= 5, "{most} reads");
     // A small dictionary is answered from the first read.
     let mut memory = build("a\tA\t1\nb\tB\t2");
     lookup(&mut memory, &config(), &input("b")).unwrap();
