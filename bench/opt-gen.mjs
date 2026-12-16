@@ -19,6 +19,7 @@ const cases = [
 fs.mkdirSync(out, {recursive: true});
 for (const [name, n, r] of cases) {
   fs.writeFileSync(`${out}/${name}-1.json`, JSON.stringify([r]));
+  fs.writeFileSync(`${out}/${name}-1-single.json`, JSON.stringify(r));
   fs.writeFileSync(`${out}/${name}-${n}.json`, JSON.stringify(Array(n).fill(r)));
 }
 console.log(cases.map(([name, n]) => `${name}:${n}`).join(' '));

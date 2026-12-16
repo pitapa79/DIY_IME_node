@@ -468,6 +468,24 @@ mod probe {
             std::fs::read(&args[2]).map_err(|e| format!("request read: {e}"))?
         };
         let mut guest = Runtime::new(&api, &module)?;
+        // Scratch only: time repeated calls of one request inside the guest.
+        if let Ok(repeat) = std::env::var("DIYIME_BENCH_REPEAT") {
+            let repeat: u32 = repeat.parse().map_err(|_| "bad repeat")?;
+            let first = guest.invoke(&input)?;
+            for _ in 0..repeat.min(50) {
+                guest.invoke(&input)?;
+            }
+            let mut best = f64::MAX;
+            for _ in 0..7 {
+                let started = std::time::Instant::now();
+                for _ in 0..repeat {
+                    guest.invoke(&input)?;
+                }
+                best = best.min(started.elapsed().as_secs_f64() * 1e6 / repeat as f64);
+            }
+            println!("{best:.2} {}", first.len());
+            return Ok(());
+        }
         let requests = if input.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'[') {
             let items: Vec<serde_json::Value> =
                 serde_json::from_slice(&input).map_err(|_| "invalid probe request batch")?;
