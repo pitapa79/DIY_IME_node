@@ -40,7 +40,7 @@ jobs:
             rustup override set 1.90.0-x86_64-pc-windows-gnu
             foreach ($run in 1..3) {
               Write-Host "===== $ref run $run"
-              cargo test --release --locked --lib read_bench -- --ignored --nocapture --test-threads=1
+              cargo test --release --locked --all-features --lib read_bench -- --ignored --nocapture --test-threads=1
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
             Pop-Location
