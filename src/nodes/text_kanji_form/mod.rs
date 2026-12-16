@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 pub const KIND: &str = "experimental.text-kanji-form";
 /// 旧字体→新字体の明示対応表。並び順が逆変換の代表形を決める
 /// （同じ新字体に複数の旧字体がある場合、最初に現れたものを代表形とする）。
@@ -282,22 +282,33 @@ fn settings(config: &Value) -> Result<bool, CoreError> {
         )),
     }
 }
+/// 旧字体→新字体と新字体→旧字体の表。文字で二分探索して引く。
+/// 同じ字から複数の対応がある場合は、PAIRS で最初に現れたものだけを残す
+/// （表を先頭から順に探していた以前の実装と同じ結果になる）。
+type Tables = (Vec<(char, char)>, Vec<(char, char)>);
+fn tables() -> &'static Tables {
+    static TABLES: OnceLock<Tables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let first_of_each = |mut table: Vec<(char, char)>| {
+            // 安定ソートなので、同じ字の中では表の順序が保たれる。
+            table.sort_by_key(|(from, _)| *from);
+            table.dedup_by_key(|(from, _)| *from);
+            table
+        };
+        (
+            first_of_each(PAIRS.to_vec()),
+            first_of_each(PAIRS.iter().map(|&(kyu, shin)| (shin, kyu)).collect()),
+        )
+    })
+}
 fn convert(text: &str, to_shinjitai: bool) -> String {
+    let (to_shin, to_kyu) = tables();
+    let table = if to_shinjitai { to_shin } else { to_kyu };
     text.chars()
         .map(|ch| {
-            if to_shinjitai {
-                PAIRS
-                    .iter()
-                    .find(|(kyu, _)| *kyu == ch)
-                    .map(|(_, shin)| *shin)
-                    .unwrap_or(ch)
-            } else {
-                PAIRS
-                    .iter()
-                    .find(|(_, shin)| *shin == ch)
-                    .map(|(kyu, _)| *kyu)
-                    .unwrap_or(ch)
-            }
+            table
+                .binary_search_by_key(&ch, |(from, _)| *from)
+                .map_or(ch, |index| table[index].1)
         })
         .collect()
 }
@@ -350,5 +361,68 @@ impl Node for TextKanjiForm {
             None => return Err(CoreError::new("missing-input", "required input: in")),
         };
         Ok([("out".into(), output)].into())
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    /// 表を先頭から順に探す以前の実装。
+    fn reference(text: &str, to_shinjitai: bool) -> String {
+        text.chars()
+            .map(|ch| {
+                if to_shinjitai {
+                    PAIRS
+                        .iter()
+                        .find(|(kyu, _)| *kyu == ch)
+                        .map(|(_, shin)| *shin)
+                        .unwrap_or(ch)
+                } else {
+                    PAIRS
+                        .iter()
+                        .find(|(_, shin)| *shin == ch)
+                        .map(|(kyu, _)| *kyu)
+                        .unwrap_or(ch)
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn table_lookup_matches_the_linear_search() {
+        let mut alphabet: Vec<char> = PAIRS.iter().flat_map(|(kyu, shin)| [*kyu, *shin]).collect();
+        alphabet.extend(['a', '1', 'あ', 'ア', '日', '\u{3099}', '😀']);
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..2_000 {
+            let length = {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as usize % 40
+            };
+            let text: String = (0..length)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    alphabet[state as usize % alphabet.len()]
+                })
+                .collect();
+            for to_shinjitai in [true, false] {
+                assert_eq!(
+                    convert(&text, to_shinjitai),
+                    reference(&text, to_shinjitai),
+                    "{text}"
+                );
+            }
+        }
+        // 同じ新字体に複数の旧字体がある字は、表で最初の旧字体に戻す。
+        for (_, shin) in PAIRS {
+            assert_eq!(
+                convert(&shin.to_string(), false),
+                reference(&shin.to_string(), false)
+            );
+        }
     }
 }
