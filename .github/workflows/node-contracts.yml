@@ -78,6 +78,8 @@ jobs:
             }
             $best
           }
+          foreach ($mode in 'none', 'speed') {
+          if ($mode -eq 'none') { $env:DIYIME_BENCH_OPT_NONE = '1' } else { Remove-Item Env:DIYIME_BENCH_OPT_NONE -ErrorAction SilentlyContinue }
           foreach ($v in $variants) {
             $wasm = (Resolve-Path "wasm-variants/$v.wasm").Path
             & $probe $dll $wasm requests/romaji19-1.json
@@ -86,6 +88,7 @@ jobs:
               $one = Time-Run $wasm "requests/$name-1.json"
               $many = Time-Run $wasm "requests/$name-$n.json"
               $per = ($many - $one) / ([int]$n - 1) * 1000
-              "RESULT {0,-8} {1,-13} startup+1={2,8:N1}ms per-call={3,10:N1}us" -f $v, $name, $one, $per
+              "RESULT cranelift-{4,-5} {0,-8} {1,-13} startup+1={2,8:N1}ms per-call={3,10:N1}us" -f $v, $name, $one, $per, $mode
             }
+          }
           }
