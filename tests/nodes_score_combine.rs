@@ -216,3 +216,92 @@ fn registry_and_engine_use_the_actual_node() {
         }
     );
 }
+#[test]
+fn indexed_combine_matches_a_pairwise_reference() {
+    let mut state = 11u64;
+    let mut next = |bound: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % bound
+    };
+    let leaf = |next: &mut dyn FnMut(u64) -> u64| {
+        let word = ["あ", "い", "愛", "藍", ""][next(5) as usize];
+        let mut spec = json!({ "text": word });
+        if next(3) == 0 {
+            spec["reading"] = json!("あい");
+        }
+        spec
+    };
+    let side = |next: &mut dyn FnMut(u64) -> u64| {
+        let options: Vec<Value> = (0..next(200))
+            .map(|_| {
+                let value = match next(5) {
+                    0 => json!({ "sequence": (0..next(3)).map(|_| leaf(next)).collect::<Vec<_>>() }),
+                    1 => json!({ "choice": (0..next(3)).map(|_| json!({ "value": leaf(next), "score": next(3) as f64 })).collect::<Vec<_>>() }),
+                    _ => leaf(next),
+                };
+                match next(4) {
+                    0 => json!({ "value": value }),
+                    score => json!({ "value": value, "score": score as f64 * 0.25 }),
+                }
+            })
+            .collect();
+        json!({ "choice": options })
+    };
+    fn totals(options: &[ChoiceOption]) -> Vec<(Candidate, f64)> {
+        let mut totals: Vec<(Candidate, f64)> = Vec::new();
+        for option in options {
+            let score = option.score.unwrap_or(0.0);
+            match totals.iter_mut().find(|(value, _)| *value == option.value) {
+                Some((_, total)) => *total += score,
+                None => totals.push((option.value.clone(), score)),
+            }
+        }
+        totals
+    }
+    for round in 0..40 {
+        let (a, b) = (side(&mut next), side(&mut next));
+        let missing = ["zero", "intersect"][round % 2];
+        let config = json!({ "weightA": 1.5, "weightB": -0.5, "missing": missing });
+        let (Candidate::Choice { options: a_options }, Candidate::Choice { options: b_options }) =
+            (build(&a), build(&b))
+        else {
+            unreachable!()
+        };
+        let (totals_a, totals_b) = (totals(&a_options), totals(&b_options));
+        let mut expected = Vec::new();
+        for (value, sum_a) in &totals_a {
+            let from_b = totals_b
+                .iter()
+                .find(|(other, _)| other == value)
+                .map(|(_, sum)| *sum);
+            if missing == "intersect" && from_b.is_none() {
+                continue;
+            }
+            expected.push(ChoiceOption {
+                value: value.clone(),
+                score: Some(1.5 * sum_a + -0.5 * from_b.unwrap_or(0.0)),
+            });
+        }
+        if missing == "zero" {
+            for (value, sum_b) in &totals_b {
+                if !totals_a.iter().any(|(other, _)| other == value) {
+                    expected.push(ChoiceOption {
+                        value: value.clone(),
+                        score: Some(-0.5 * sum_b),
+                    });
+                }
+            }
+        }
+        let inputs: Inputs = [("a".into(), data(&a)), ("b".into(), data(&b))].into();
+        let outputs = run(inputs, &config).unwrap();
+        assert_eq!(
+            outputs["out"],
+            OutputValue::Data(Arc::new(Packet::new(Candidate::Choice {
+                options: expected
+            }))),
+            "round={round}"
+        );
+    }
+}
