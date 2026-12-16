@@ -1,5 +1,11 @@
 //! 未採用の実験ノード。SKK形式辞書の完全一致検索。契約はexamples/nodes/text_skk_dictionary/README.md。
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use crate::{
     Candidate, ChoiceOption, Packet,
@@ -15,9 +21,66 @@ pub const KIND: &str = "experimental.text-skk-dictionary";
 pub const MAX_LIMIT: usize = 1024;
 pub const DEFAULT_LIMIT: usize = 64;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct SkkDictionary {
-    entries: BTreeMap<String, Vec<String>>,
+    /// 全件検証を通過した辞書の本文。
+    text: String,
+    /// 見出し語 → 候補（ファイル順、注釈なし）。
+    /// Wasm Guestは実行ごとに辞書を組み立てて1回だけ引くため、1回目の検索は
+    /// 本文の走査で済ませ、同じ辞書を2回目に引いたときに初めて作る。
+    entries: OnceLock<BTreeMap<String, Vec<String>>>,
+    searched: AtomicBool,
+}
+
+impl Clone for SkkDictionary {
+    fn clone(&self) -> Self {
+        Self {
+            text: self.text.clone(),
+            entries: self.entries.clone(),
+            searched: AtomicBool::new(self.searched.load(Ordering::Relaxed)),
+        }
+    }
+}
+
+/// 見出し語と候補が同じなら、注釈や空行の違いがあっても等しい。
+impl PartialEq for SkkDictionary {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries() == other.entries()
+    }
+}
+
+/// 検証済みの本文の各見出し行について、見出し語と `/` で囲まれた中身を渡す。
+/// 形式の誤りは最初の誤った行で返す。
+fn scan_lines<'a>(text: &'a str, mut row: impl FnMut(&'a str, &'a str)) -> Result<(), CoreError> {
+    for (index, raw_line) in text.lines().enumerate() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.is_empty() || line.starts_with(';') {
+            continue;
+        }
+        let malformed = || {
+            CoreError::new(
+                "dictionary-format",
+                format!("malformed SKK entry at line {}", index + 1),
+            )
+        };
+        let (heading, rest) = line.split_once(' ').ok_or_else(malformed)?;
+        let inner = rest
+            .strip_prefix('/')
+            .and_then(|rest| rest.strip_suffix('/'))
+            .ok_or_else(malformed)?;
+        if heading.is_empty() || inner.is_empty() || candidates(inner).any(str::is_empty) {
+            return Err(malformed());
+        }
+        row(heading, inner);
+    }
+    Ok(())
+}
+
+/// `/` で区切られた候補から注釈（;以降）を取り除く。
+fn candidates(inner: &str) -> impl Iterator<Item = &str> {
+    inner
+        .split('/')
+        .map(|part| part.split(';').next().unwrap_or(""))
 }
 
 impl SkkDictionary {
@@ -36,40 +99,47 @@ impl SkkDictionary {
                 format!("dictionary is not UTF-8: {error}"),
             )
         })?;
-        let mut entries: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (index, raw_line) in text.lines().enumerate() {
-            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-            if line.is_empty() || line.starts_with(';') {
-                continue;
-            }
-            let malformed = || {
-                CoreError::new(
-                    "dictionary-format",
-                    format!("malformed SKK entry at line {}", index + 1),
-                )
-            };
-            let (heading, rest) = line.split_once(' ').ok_or_else(malformed)?;
-            let inner = rest
-                .strip_prefix('/')
-                .and_then(|rest| rest.strip_suffix('/'))
-                .ok_or_else(malformed)?;
-            if heading.is_empty() || inner.is_empty() {
-                return Err(malformed());
-            }
-            let mut candidates = Vec::new();
-            for part in inner.split('/') {
-                let candidate = part.split(';').next().unwrap_or("");
-                if candidate.is_empty() {
-                    return Err(malformed());
-                }
-                candidates.push(candidate.to_string());
-            }
+        scan_lines(text, |_, _| ())?;
+        Ok(Self {
+            text: text.to_owned(),
+            entries: OnceLock::new(),
+            searched: AtomicBool::new(false),
+        })
+    }
+
+    fn entries(&self) -> &BTreeMap<String, Vec<String>> {
+        self.entries.get_or_init(|| {
+            let mut entries: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            // 検証済みの本文なので誤りは起きない。
+            let _ = scan_lines(&self.text, |heading, inner| {
+                entries
+                    .entry(heading.to_owned())
+                    .or_default()
+                    .extend(candidates(inner).map(str::to_owned));
+            });
             entries
-                .entry(heading.to_string())
-                .or_default()
-                .extend(candidates);
+        })
+    }
+
+    /// 見出し語が `text` の候補をファイル順で、最大limit件返す。
+    fn matching(&self, text: &str, limit: usize) -> Vec<&str> {
+        if self.entries.get().is_none() && !self.searched.swap(true, Ordering::Relaxed) {
+            let mut found: Vec<&str> = Vec::new();
+            // 検証済みの本文なので誤りは起きない。
+            let _ = scan_lines(&self.text, |heading, inner| {
+                if heading == text && found.len() < limit {
+                    found.extend(candidates(inner).take(limit - found.len()));
+                }
+            });
+            return found;
         }
-        Ok(Self { entries })
+        self.entries()
+            .get(text)
+            .into_iter()
+            .flatten()
+            .take(limit)
+            .map(String::as_str)
+            .collect()
     }
 
     pub fn lookup_packet(&self, input: &Packet, limit: usize) -> Result<Packet, CoreError> {
@@ -92,13 +162,11 @@ impl SkkDictionary {
             ));
         }
         let mut options: Vec<ChoiceOption> = Vec::new();
-        if !text.is_empty()
-            && let Some(candidates) = self.entries.get(text.as_str())
-        {
-            for candidate in candidates.iter().take(limit) {
+        if !text.is_empty() {
+            for candidate in self.matching(text, limit) {
                 options.push(ChoiceOption {
                     value: Candidate::Text {
-                        text: candidate.clone(),
+                        text: candidate.to_owned(),
                         meta: None,
                     },
                     score: None,
