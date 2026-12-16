@@ -1,5 +1,5 @@
 //! Experimental immutable UTF-16LE reading index with candidates ordered by rank.
-use super::{ReadArtifact, invalid};
+use super::{ReadArtifact, WINDOW, Windowed, invalid};
 use crate::nodes::dictionary_exact::{ExactDictionary, MAX_CODE_POINTS};
 use crate::{Candidate, ChoiceOption, Packet, node::CoreError, node::OutputValue};
 use std::{cmp::Ordering, collections::BTreeMap, sync::Arc};
@@ -146,6 +146,11 @@ pub fn lookup(
         entries: BTreeMap::new(),
     }
     .lookup_output(input)?;
+    let reader = &mut Windowed::new(reader);
+    // The header and the first offsets usually arrive in this one read.
+    if (HEADER as u64..=MAX_BYTES as u64).contains(&reader.len()) {
+        reader.fetch(0, 0, (reader.len() as usize).min(WINDOW))?;
+    }
     let header = reader.read_exact(0, HEADER)?;
     let layout = Layout::parse(&header, reader.len())?;
     let OutputValue::Data(packet) = input else {
@@ -160,6 +165,21 @@ pub fn lookup(
     let query = utf16(query);
     let (mut low, mut high) = (0, layout.count);
     while low < high {
+        // Once the remaining offsets fit one window, read them together; once
+        // their records do too, finish the search in memory. Offsets used only
+        // to choose a window are bounds-checked here and validated on use.
+        let first = (HEADER + low * 4) as u64;
+        let span = (high - low + 1) * 4;
+        if span <= WINDOW {
+            reader.fetch(0, first, span)?;
+            if let Some(bounds) = reader.cached(first, span) {
+                let start = word(&bounds[..4]);
+                let end = word(&bounds[span - 4..]);
+                if start < end && end <= layout.payload {
+                    reader.fetch(1, (layout.records + start) as u64, end - start)?;
+                }
+            }
+        }
         let index = low + (high - low) / 2;
         let offsets = reader.read_exact((HEADER + index * 4) as u64, 8)?;
         if offsets.len() != 8 {
@@ -224,6 +244,72 @@ mod tests {
         }
         data.extend(records.iter().copied().flatten());
         data
+    }
+
+    struct Counted<'a>(&'a [u8], Vec<usize>);
+    impl ReadArtifact for Counted<'_> {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_exact(&mut self, offset: u64, length: usize) -> Result<Vec<u8>, CoreError> {
+            self.1.push(length);
+            Slice(self.0).read_exact(offset, length)
+        }
+    }
+
+    #[test]
+    fn windowed_search_keeps_outputs_and_bounds_host_reads() {
+        let keys: Vec<_> = (0..5000).map(|i| format!("よみ{i:05}")).collect();
+        let records: Vec<_> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| utf16(&format!("{key}\0表記{i}\0別{i}")))
+            .collect();
+        let data = encode(&records.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        validate(&data).unwrap();
+        let input = |reading: &str| {
+            OutputValue::Data(Arc::new(Packet::new(Candidate::Text {
+                text: reading.into(),
+                meta: None,
+            })))
+        };
+        let mut most = 0;
+        for (i, key) in keys.iter().enumerate() {
+            let mut reader = Counted(&data, Vec::new());
+            let output = lookup(&mut reader, &input(key)).unwrap();
+            let OutputValue::Data(packet) = output else {
+                panic!("missing result")
+            };
+            let Candidate::Choice { options } = &packet.root else {
+                panic!("missing candidates")
+            };
+            let texts: Vec<_> = options
+                .iter()
+                .map(|option| match &option.value {
+                    Candidate::Text { text, .. } => text.as_str(),
+                    _ => panic!("not text"),
+                })
+                .collect();
+            assert_eq!(texts, [format!("表記{i}"), format!("別{i}")]);
+            assert!(reader.1.iter().all(|length| *length <= WINDOW));
+            most = most.max(reader.1.len());
+        }
+        for missing in ["よみ", "よみ05000", "ん"] {
+            let mut reader = Counted(&data, Vec::new());
+            let unknown = input(missing);
+            assert_eq!(
+                lookup(&mut reader, &unknown).unwrap(),
+                ExactDictionary {
+                    entries: BTreeMap::new()
+                }
+                .lookup_output(&unknown)
+                .unwrap()
+            );
+        }
+        // Header, three halvings of two reads, one offsets window, three
+        // record probes and one records window. A plain binary search
+        // needed 27.
+        assert!(most <= 12, "{most} reads");
     }
 
     #[test]
