@@ -248,6 +248,7 @@ fn pure_api_agrees_with_the_prepared_node() {
 }
 
 /// 小さな文字集合の辞書で、全読みを走査した期待順序と一致する。
+/// 組み立て直後の1回目の検索と、索引を使う2回目以降の検索の両方を確かめる。
 #[test]
 fn indexed_lookup_matches_a_full_scan_reference() {
     let alphabet = ['あ', 'い', 'う', 'か', 'ア', 'a', '漢'];
@@ -289,9 +290,17 @@ fn indexed_lookup_matches_a_full_scan_reference() {
                 score: Some(*score),
             })
             .collect();
+        let expected = Packet::new(Candidate::Choice { options: expected });
+        // 組み立てた直後の1回目（全件走査）と、2回目以降（索引）の両方を確かめる。
+        let fresh = SuffixDictionary::from_tsv_bytes(tsv.as_bytes()).unwrap();
+        assert_eq!(
+            fresh.lookup_packet(&text(&input), limit).unwrap(),
+            expected,
+            "first lookup: input {input} limit {limit}"
+        );
         assert_eq!(
             dictionary.lookup_packet(&text(&input), limit).unwrap(),
-            Packet::new(Candidate::Choice { options: expected }),
+            expected,
             "input {input} limit {limit}"
         );
     }
