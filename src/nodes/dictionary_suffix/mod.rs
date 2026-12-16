@@ -4,7 +4,13 @@
 //! 不変の辞書を所有する。索引成果物v1は読みのハッシュ順であり後方一致の範囲を
 //! 取り出せないため再利用しない。完全一致とは別責務であり、一致なし・空入力では
 //! 原文を候補として返さず、空のChoiceを返す。
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use crate::{
     Candidate, ChoiceOption, Packet,
@@ -20,25 +26,75 @@ pub const KIND: &str = "experimental.text-dictionary-suffix";
 pub const MAX_LIMIT: usize = 1024;
 pub const DEFAULT_LIMIT: usize = 64;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct SuffixDictionary {
     /// 読みの昇順。
     readings: Vec<(String, Vec<Entry>)>,
     /// コードポイントを逆順に並べた読み → `readings` の添字。
     /// 接尾辞一致を逆順読みの前方一致として範囲で取り出す。
-    reversed: BTreeMap<String, usize>,
+    /// Wasm Guestは実行ごとに辞書を組み立てて1回だけ引くため、1回目の検索は
+    /// 全件走査で済ませ、同じ辞書を2回目に引いたときに初めて作る。
+    reversed: OnceLock<BTreeMap<String, usize>>,
+    searched: AtomicBool,
+}
+
+impl Clone for SuffixDictionary {
+    fn clone(&self) -> Self {
+        Self {
+            readings: self.readings.clone(),
+            reversed: self.reversed.clone(),
+            searched: AtomicBool::new(self.searched.load(Ordering::Relaxed)),
+        }
+    }
+}
+
+/// 索引は検索結果を変えないため、辞書の内容だけを比べる。
+impl PartialEq for SuffixDictionary {
+    fn eq(&self, other: &Self) -> bool {
+        self.readings == other.readings
+    }
 }
 
 impl SuffixDictionary {
     /// text.dictionary-exactと同じ全件検証を通過した場合だけ辞書を返す。
     pub fn from_tsv_bytes(bytes: &[u8]) -> Result<Self, CoreError> {
-        let readings: Vec<(String, Vec<Entry>)> = collect_entries(bytes)?.into_iter().collect();
-        let reversed = readings
-            .iter()
-            .enumerate()
-            .map(|(index, (reading, _))| (reading.chars().rev().collect(), index))
+        Ok(Self {
+            readings: collect_entries(bytes)?.into_iter().collect(),
+            reversed: OnceLock::new(),
+            searched: AtomicBool::new(false),
+        })
+    }
+
+    /// `text` で終わる読みの添字を昇順で返す。
+    fn matching(&self, text: &str) -> Vec<usize> {
+        if self.reversed.get().is_none() && !self.searched.swap(true, Ordering::Relaxed) {
+            return self
+                .readings
+                .iter()
+                .enumerate()
+                .filter(|(_, (reading, _))| reading.ends_with(text))
+                .map(|(index, _)| index)
+                .collect();
+        }
+        let reversed = self.reversed.get_or_init(|| {
+            self.readings
+                .iter()
+                .enumerate()
+                .map(|(index, (reading, _))| (reading.chars().rev().collect(), index))
+                .collect()
+        });
+        // 逆順読みの前方一致で一致する読みを取り出し、添字（読みの昇順）に並べ直す。
+        let key: String = text.chars().rev().collect();
+        let mut matched: Vec<usize> = reversed
+            .range::<str, _>((
+                std::ops::Bound::Included(key.as_str()),
+                std::ops::Bound::Unbounded,
+            ))
+            .take_while(|(reversed, _)| reversed.starts_with(key.as_str()))
+            .map(|(_, &index)| index)
             .collect();
-        Ok(Self { readings, reversed })
+        matched.sort_unstable();
+        matched
     }
 
     /// 入力を接尾辞として読みを検索する。順序は読みの昇順→同一読み内は元の行順。
@@ -67,19 +123,8 @@ impl SuffixDictionary {
         }
         let mut options: Vec<ChoiceOption> = Vec::new();
         if !text.is_empty() {
-            // 読みの昇順→同一読み内は元の行順。逆順読みの前方一致で一致する読みを
-            // 取り出し、添字（読みの昇順）に並べ直してから候補を並べる。
-            let key: String = text.chars().rev().collect();
-            let mut matched: Vec<usize> = self
-                .reversed
-                .range::<str, _>((
-                    std::ops::Bound::Included(key.as_str()),
-                    std::ops::Bound::Unbounded,
-                ))
-                .take_while(|(reversed, _)| reversed.starts_with(key.as_str()))
-                .map(|(_, &index)| index)
-                .collect();
-            matched.sort_unstable();
+            // 読みの昇順→同一読み内は元の行順。
+            let matched = self.matching(text);
             options = matched
                 .iter()
                 .flat_map(|&index| &self.readings[index].1)
