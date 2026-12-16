@@ -75,6 +75,16 @@ impl<'a, R: ReadArtifact> Windowed<'a, R> {
                 .then(|| &bytes[(offset - start) as usize..(end - start) as usize])
         })
     }
+    /// Bytes already held from `offset` onward in one slot.
+    pub(crate) fn held(&self, offset: u64) -> usize {
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|(start, bytes)| *start <= offset && offset < start + bytes.len() as u64)
+            .map(|(start, bytes)| (start + bytes.len() as u64 - offset) as usize)
+            .max()
+            .unwrap_or(0)
+    }
     /// Fetch one in-bounds window into `slot` unless it is already held.
     /// Out-of-bounds or oversized requests are left to the direct read path.
     pub(crate) fn fetch(
@@ -383,6 +393,93 @@ fn candidates(bytes: &[u8], rows: usize) -> Result<Packet, CoreError> {
     Ok(Packet::new(Candidate::Choice { options }))
 }
 
+enum Probe {
+    Less,
+    Greater,
+    Found(OutputValue),
+}
+
+/// Compare the entry at `index` with the query; on a match, decode its
+/// candidates. Equal hashes are ordered by the full reading.
+fn probe<R: ReadArtifact>(
+    reader: &mut Windowed<'_, R>,
+    h: &Header,
+    index: usize,
+    key: u64,
+    query: &str,
+) -> Result<Probe, CoreError> {
+    let entry = span(
+        reader,
+        h.base + index as u64 * ENTRY_BYTES as u64,
+        ENTRY_BYTES,
+    )?;
+    let stored = u64_at(&entry, 0)?;
+    let ordering = match stored.cmp(&key) {
+        Ordering::Equal => {
+            let offset = u64_at(&entry, 8)?;
+            let length = u32_at(&entry, 16)? as usize;
+            if length > MAX_CODE_POINTS * 4 {
+                return Err(invalid());
+            }
+            data_range(reader, h, offset, length)?;
+            // The producer writes candidates right after the reading.
+            let candidates_offset = u64_at(&entry, 20)?;
+            let candidates_length = u32_at(&entry, 28)? as usize;
+            let need = length.saturating_add(candidates_length);
+            if candidates_offset == offset + length as u64 && reader.cached(offset, need).is_none()
+            {
+                if need < WINDOW && colliding(reader, h, index, stored) {
+                    // Equal hashes sit next to each other in the data too,
+                    // so one window around this reading serves the others.
+                    let start = offset
+                        .saturating_sub(((WINDOW - need) / 2) as u64)
+                        .max(h.data);
+                    let end = (start + WINDOW as u64).min(reader.len());
+                    let start = end.saturating_sub(WINDOW as u64).max(h.data);
+                    reader.fetch(1, start, (end - start) as usize)?;
+                } else {
+                    reader.fetch(1, offset, need)?;
+                }
+            }
+            let bytes = span(reader, offset, length)?;
+            let reading = text(&bytes)?;
+            if hash(reading) != stored {
+                return Err(invalid());
+            }
+            reading.cmp(query)
+        }
+        other => other,
+    };
+    Ok(match ordering {
+        Ordering::Less => Probe::Less,
+        Ordering::Greater => Probe::Greater,
+        Ordering::Equal => {
+            let offset = u64_at(&entry, 20)?;
+            let length = u32_at(&entry, 28)? as usize;
+            data_range(reader, h, offset, length)?;
+            let bytes = span(reader, offset, length)?;
+            Probe::Found(OutputValue::Data(Arc::new(candidates(&bytes, h.rows)?)))
+        }
+    })
+}
+
+/// Whether a neighbouring entry already held in memory has the same hash.
+fn colliding<R: ReadArtifact>(
+    reader: &Windowed<'_, R>,
+    h: &Header,
+    index: usize,
+    stored: u64,
+) -> bool {
+    [
+        index.checked_sub(1),
+        index.checked_add(1).filter(|next| *next < h.groups),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|neighbour| reader.cached(h.base + (neighbour * ENTRY_BYTES) as u64, 8))
+    .any(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()) == stored)
+}
+
 /// Lookup stays O(log readings), including intentionally colliding hashes.
 /// No input failure, resource failure or partial candidate block becomes a miss.
 pub fn lookup(
@@ -406,53 +503,53 @@ pub fn lookup(
     };
     let key = hash(query);
     let (mut low, mut high) = (0usize, h.groups);
+    let entry_at = |index: usize| h.base + (index * ENTRY_BYTES) as u64;
     while low < high {
-        // Once the remaining entries fit one window, search them in memory.
         let remaining = (high - low) * ENTRY_BYTES;
         if remaining <= WINDOW {
-            reader.fetch(0, h.base + (low * ENTRY_BYTES) as u64, remaining)?;
+            // The rest fits one window: search it in memory.
+            reader.fetch(0, entry_at(low), remaining)?;
+        } else {
+            // A window costs about one small read, so read one around the
+            // middle (unless entries from `low` are already held, as after
+            // the header) and keep only the side the query can be on.
+            let held = (reader.held(entry_at(low)) / ENTRY_BYTES).min(high - low);
+            let (start, count) = match held {
+                1.. => (low, held),
+                0 => {
+                    let count = WINDOW / ENTRY_BYTES;
+                    let start = (low + (high - low) / 2)
+                        .saturating_sub(count / 2)
+                        .clamp(low, high - count);
+                    reader.fetch(0, entry_at(start), count * ENTRY_BYTES)?;
+                    (start, count)
+                }
+            };
+            let last = start + count - 1;
+            match probe(reader, &h, last, key, query)? {
+                Probe::Found(packet) => return Ok(packet),
+                Probe::Less => {
+                    low = last + 1;
+                    continue;
+                }
+                Probe::Greater => high = last,
+            }
+            if start > low {
+                match probe(reader, &h, start, key, query)? {
+                    Probe::Found(packet) => return Ok(packet),
+                    Probe::Less => low = start + 1,
+                    Probe::Greater => {
+                        high = start;
+                        continue;
+                    }
+                }
+            }
         }
         let mid = low + (high - low) / 2;
-        let entry = span(
-            reader,
-            h.base + mid as u64 * ENTRY_BYTES as u64,
-            ENTRY_BYTES,
-        )?;
-        let stored = u64_at(&entry, 0)?;
-        let ordering = match stored.cmp(&key) {
-            Ordering::Equal => {
-                let offset = u64_at(&entry, 8)?;
-                let length = u32_at(&entry, 16)? as usize;
-                if length > MAX_CODE_POINTS * 4 {
-                    return Err(invalid());
-                }
-                data_range(reader, &h, offset, length)?;
-                // The producer writes candidates right after the reading.
-                let candidates_offset = u64_at(&entry, 20)?;
-                let candidates_length = u32_at(&entry, 28)? as usize;
-                if candidates_offset == offset + length as u64 {
-                    reader.fetch(1, offset, length.saturating_add(candidates_length))?;
-                }
-                let bytes = span(reader, offset, length)?;
-                let reading = text(&bytes)?;
-                if hash(reading) != stored {
-                    return Err(invalid());
-                }
-                reading.cmp(query)
-            }
-            other => other,
-        };
-        match ordering {
-            Ordering::Less => low = mid + 1,
-            Ordering::Greater => high = mid,
-            Ordering::Equal => {
-                let offset = u64_at(&entry, 20)?;
-                let length = u32_at(&entry, 28)? as usize;
-                data_range(reader, &h, offset, length)?;
-                let bytes = span(reader, offset, length)?;
-                return candidates(&bytes, h.rows)
-                    .map(|packet| OutputValue::Data(Arc::new(packet)));
-            }
+        match probe(reader, &h, mid, key, query)? {
+            Probe::Found(packet) => return Ok(packet),
+            Probe::Less => low = mid + 1,
+            Probe::Greater => high = mid,
         }
     }
     Ok(fallback)

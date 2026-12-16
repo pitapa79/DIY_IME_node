@@ -346,3 +346,61 @@ fn windowed_search_keeps_outputs_and_bounds_host_reads() {
     lookup(&mut memory, &config(), &input("b")).unwrap();
     assert_eq!(memory.reads, [(0, memory.bytes.len())]);
 }
+
+#[test]
+fn window_probes_keep_outputs_at_the_row_limit() {
+    // MAX_ROWS readings, so the entries span many windows. Colliding
+    // readings sit among them so equal hashes meet window edges too.
+    let mut source =
+        String::from("reading\tsurface\tweight\nぃぁ\t一\t1\nあだ\t二\t2\nぁみ\t三\t3\n");
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut readings = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    while readings.len() < MAX_ROWS - 3 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let length = 1 + (state % 7) as usize;
+        let reading: String = (0..length)
+            .map(|index| char::from_u32(0x3041 + ((state >> (8 * index)) % 83) as u32).unwrap())
+            .collect();
+        if ["ぃぁ", "あだ", "ぁみ"].contains(&reading.as_str()) || !seen.insert(reading.clone())
+        {
+            continue;
+        }
+        use std::fmt::Write as _;
+        writeln!(
+            source,
+            "{reading}\t表{}\t{}",
+            readings.len(),
+            readings.len()
+        )
+        .unwrap();
+        readings.push(reading);
+    }
+    let old = ExactDictionary::from_tsv_bytes(source.as_bytes()).unwrap();
+    let artifact = prepare(&config(), source.as_bytes()).unwrap();
+    let mut queries: Vec<String> = readings.clone();
+    queries.extend(["ぃぁ", "あだ", "ぁみ", "ぃぃ", "", "未知"].map(String::from));
+    queries.extend(
+        readings
+            .iter()
+            .take(500)
+            .map(|reading| format!("{reading}ん")),
+    );
+    let mut most = 0;
+    for query in &queries {
+        let mut memory = Memory::new(artifact.clone());
+        let value = input(query);
+        assert_eq!(
+            lookup(&mut memory, &config(), &value).unwrap(),
+            old.lookup_output(&value).unwrap(),
+            "{query}"
+        );
+        assert!(memory.reads.iter().all(|(_, length)| *length <= WINDOW));
+        most = most.max(memory.reads.len());
+    }
+    // Header, up to five windows and one reading with its candidates.
+    // Probing single entries needed up to 10 here.
+    assert!(most <= 7, "{most} reads");
+}
