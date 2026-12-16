@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 pub const KIND: &str = "experimental.text-hiragana-to-romaji";
 /// 1文字のひらがな音節とヘボン式ローマ字。促音（っ）と撥音（ん）は制御規則のため含まない。
 /// 小書きの ゃゅょ は拗音にならない位置での単独表記として含む。
@@ -165,17 +165,50 @@ fn syllable_at(chars: &[char], index: usize) -> Option<(&'static str, usize)> {
     if first == 'っ' || first == 'ん' {
         return None;
     }
-    if let Some(second) = chars.get(index + 1) {
-        let pair: String = [first, *second].iter().collect();
-        if let Some((_, romaji)) = YOON.iter().find(|(kana, _)| *kana == pair) {
-            return Some((romaji, 2));
-        }
+    let (single, yoon) = tables();
+    if let Some(second) = chars.get(index + 1)
+        && let Ok(found) = yoon.binary_search_by_key(&[first, *second], |(kana, _)| *kana)
+    {
+        return Some((yoon[found].1, 2));
     }
-    let single = first.to_string();
-    SINGLE
-        .iter()
-        .find(|(kana, _)| *kana == single)
-        .map(|(_, romaji)| (*romaji, 1))
+    single
+        .binary_search_by_key(&first, |(kana, _)| *kana)
+        .ok()
+        .map(|found| (single[found].1, 1))
+}
+type Tables = (Vec<(char, &'static str)>, Vec<([char; 2], &'static str)>);
+/// 1文字の音節と拗音の表。文字で二分探索して引く。
+/// 同じかなが重なる場合は表で最初に現れたものを残し、表を先頭から順に探していた
+/// 以前の実装と同じ結果にする。
+fn tables() -> &'static Tables {
+    static TABLES: OnceLock<Tables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut single: Vec<(char, &'static str)> = SINGLE
+            .iter()
+            .filter_map(|(kana, romaji)| {
+                let mut chars = kana.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) => Some((c, *romaji)),
+                    _ => None,
+                }
+            })
+            .collect();
+        single.sort_by_key(|(kana, _)| *kana);
+        single.dedup_by_key(|(kana, _)| *kana);
+        let mut yoon: Vec<([char; 2], &'static str)> = YOON
+            .iter()
+            .filter_map(|(kana, romaji)| {
+                let mut chars = kana.chars();
+                match (chars.next(), chars.next(), chars.next()) {
+                    (Some(a), Some(b), None) => Some(([a, b], *romaji)),
+                    _ => None,
+                }
+            })
+            .collect();
+        yoon.sort_by_key(|(kana, _)| *kana);
+        yoon.dedup_by_key(|(kana, _)| *kana);
+        (single, yoon)
+    })
 }
 fn convert(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
@@ -288,5 +321,59 @@ impl Node for TextHiraganaToRomaji {
             None => return Err(CoreError::new("missing-input", "required input: in")),
         };
         Ok([("out".into(), output)].into())
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    /// 表を先頭から順に探す以前の実装。
+    fn reference_syllable_at(chars: &[char], index: usize) -> Option<(&'static str, usize)> {
+        let first = *chars.get(index)?;
+        if first == 'っ' || first == 'ん' {
+            return None;
+        }
+        if let Some(second) = chars.get(index + 1) {
+            let pair: String = [first, *second].iter().collect();
+            if let Some((_, romaji)) = YOON.iter().find(|(kana, _)| *kana == pair) {
+                return Some((romaji, 2));
+            }
+        }
+        let single = first.to_string();
+        SINGLE
+            .iter()
+            .find(|(kana, _)| *kana == single)
+            .map(|(_, romaji)| (*romaji, 1))
+    }
+
+    #[test]
+    fn table_lookup_matches_the_linear_search() {
+        let mut alphabet: Vec<char> = SINGLE
+            .iter()
+            .chain(YOON)
+            .flat_map(|(kana, _)| kana.chars())
+            .collect();
+        alphabet.extend(['っ', 'ん', 'ー', 'a', 'ア', '日', '、']);
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as usize % bound
+        };
+        for _ in 0..3_000 {
+            let length = next(30);
+            let chars: Vec<char> = (0..length)
+                .map(|_| alphabet[next(alphabet.len())])
+                .collect();
+            for index in 0..=chars.len() {
+                assert_eq!(
+                    syllable_at(&chars, index),
+                    reference_syllable_at(&chars, index),
+                    "{chars:?} {index}"
+                );
+            }
+        }
     }
 }

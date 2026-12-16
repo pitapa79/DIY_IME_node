@@ -100,12 +100,14 @@ fn number_end(chars: &[char], start: usize) -> usize {
 fn unit_at(chars: &[char], position: usize) -> Option<(&'static str, usize)> {
     let mut best: Option<(&'static str, usize)> = None;
     for (symbol, name) in UNITS {
-        let symbol_chars: Vec<char> = symbol.chars().collect();
-        let len = symbol_chars.len();
-        if chars.len() < position + len {
-            continue;
-        }
-        if chars[position..position + len] != symbol_chars[..] {
+        // 記号を1文字ずつ照合し、照合した文字数を記号の長さとする。
+        let mut len = 0;
+        let matched = symbol.chars().all(|expected| {
+            let same = chars.get(position + len) == Some(&expected);
+            len += 1;
+            same
+        });
+        if !matched {
             continue;
         }
         if chars
@@ -200,5 +202,75 @@ impl Node for TextUnitNotation {
             None => return Err(CoreError::new("missing-input", "required input: in")),
         };
         Ok([("out".into(), output)].into())
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    /// 記号ごとに文字の配列を作って比べる以前の実装。
+    fn reference_unit_at(chars: &[char], position: usize) -> Option<(&'static str, usize)> {
+        let mut best: Option<(&'static str, usize)> = None;
+        for (symbol, name) in UNITS {
+            let symbol_chars: Vec<char> = symbol.chars().collect();
+            let len = symbol_chars.len();
+            if chars.len() < position + len {
+                continue;
+            }
+            if chars[position..position + len] != symbol_chars[..] {
+                continue;
+            }
+            if chars
+                .get(position + len)
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+            {
+                continue;
+            }
+            if best.is_none_or(|(_, best_len)| len > best_len) {
+                best = Some((name, len));
+            }
+        }
+        best
+    }
+
+    #[test]
+    fn matching_without_allocation_matches_the_previous_implementation() {
+        let mut alphabet: Vec<char> = UNITS
+            .iter()
+            .flat_map(|(symbol, _)| symbol.chars())
+            .collect();
+        alphabet.extend(['1', 'x', ' ', 'あ']);
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as usize % bound
+        };
+        for _ in 0..3_000 {
+            let length = next(12);
+            let chars: Vec<char> = (0..length)
+                .map(|_| alphabet[next(alphabet.len())])
+                .collect();
+            for position in 0..=chars.len() + 1 {
+                assert_eq!(
+                    unit_at(&chars, position),
+                    reference_unit_at(&chars, position),
+                    "{chars:?} {position}"
+                );
+            }
+        }
+        // 表の記号そのものと、その後ろに英数字や他の文字が続く場合。
+        for (symbol, _) in UNITS {
+            for suffix in ["", "a", "1", " ", "/"] {
+                let chars: Vec<char> = format!("{symbol}{suffix}").chars().collect();
+                assert_eq!(
+                    unit_at(&chars, 0),
+                    reference_unit_at(&chars, 0),
+                    "{symbol}{suffix}"
+                );
+            }
+        }
     }
 }
