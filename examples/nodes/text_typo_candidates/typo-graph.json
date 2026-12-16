@@ -1,0 +1,356 @@
+{
+ "version": 1,
+ "nodes": [
+  {
+   "id": "input",
+   "kind": "input.text",
+   "version": 1
+  },
+  {
+   "id": "typo",
+   "kind": "experimental.text-typo-candidates",
+   "version": 1,
+   "config": {
+    "layout": "qwerty",
+    "keys": {},
+    "pairs": [],
+    "neighborDistance": 1.5,
+    "costs": {
+     "substitution": 1.0,
+     "transposition": 0.8,
+     "omission": 1.5,
+     "doubled": 0.5,
+     "intrusion": 0.8
+    },
+    "units": "romaji",
+    "maxEdits": 1,
+    "maxCost": 2.0,
+    "limit": 16,
+    "maxLength": 64,
+    "protectTail": 0,
+    "dictionary": "dictionary.tsv"
+   }
+  },
+  {
+   "id": "kana0",
+   "kind": "text.romaji-to-hiragana",
+   "version": 1
+  },
+  {
+   "id": "dict0",
+   "kind": "text.dictionary-exact",
+   "version": 1,
+   "config": {
+    "path": "dictionary.tsv"
+   }
+  },
+  {
+   "id": "penalty0",
+   "kind": "experimental.score-add",
+   "version": 1,
+   "config": {
+    "value": 0
+   }
+  },
+  {
+   "id": "kana1",
+   "kind": "text.romaji-to-hiragana",
+   "version": 1
+  },
+  {
+   "id": "dict1",
+   "kind": "text.dictionary-exact",
+   "version": 1,
+   "config": {
+    "path": "dictionary.tsv"
+   }
+  },
+  {
+   "id": "penalty1",
+   "kind": "experimental.score-add",
+   "version": 1,
+   "config": {
+    "value": -1
+   }
+  },
+  {
+   "id": "kana2",
+   "kind": "text.romaji-to-hiragana",
+   "version": 1
+  },
+  {
+   "id": "dict2",
+   "kind": "text.dictionary-exact",
+   "version": 1,
+   "config": {
+    "path": "dictionary.tsv"
+   }
+  },
+  {
+   "id": "penalty2",
+   "kind": "experimental.score-add",
+   "version": 1,
+   "config": {
+    "value": -2
+   }
+  },
+  {
+   "id": "kana3",
+   "kind": "text.romaji-to-hiragana",
+   "version": 1
+  },
+  {
+   "id": "dict3",
+   "kind": "text.dictionary-exact",
+   "version": 1,
+   "config": {
+    "path": "dictionary.tsv"
+   }
+  },
+  {
+   "id": "penalty3",
+   "kind": "experimental.score-add",
+   "version": 1,
+   "config": {
+    "value": -3
+   }
+  },
+  {
+   "id": "merge01",
+   "kind": "experimental.choice-merge",
+   "version": 1
+  },
+  {
+   "id": "merge23",
+   "kind": "experimental.choice-merge",
+   "version": 1
+  },
+  {
+   "id": "merge",
+   "kind": "experimental.choice-merge",
+   "version": 1
+  },
+  {
+   "id": "select",
+   "kind": "text.select-candidates",
+   "version": 1
+  },
+  {
+   "id": "text",
+   "kind": "text.stringify",
+   "version": 1
+  }
+ ],
+ "edges": [
+  {
+   "from": {
+    "node": "input",
+    "port": "out"
+   },
+   "to": {
+    "node": "typo",
+    "port": "in"
+   }
+  },
+  {
+   "from": {
+    "node": "typo",
+    "port": "r0"
+   },
+   "to": {
+    "node": "kana0",
+    "port": "in"
+   }
+  },
+  {
+   "from": {
+    "node": "kana0",
+    "port": "out"
+   },
+   "to": {
+    "node": "dict0",
+    "port": "in"
+   }
+  },
+  {
+   "from": {
+    "node": "dict0",
+    "port": "out"
+   },
+   "to": {
+    "node": "penalty0",
+    "port": "in"
+   }
+  },
+  {
+   "from": {
+    "node": "typo",
+    "port": "r1"
+   },
+   "to": {
+    "node": "kana1",
+    "port": "in"
+   }
+  },
+  {
+   "from": {
+    "node": "kana1",
+    "port": "out"
+   },
+   "to": {
+    "node": "dict1",
+    "port": "in"
+   }
+  },
+  {
+   "from": {
+    "node": "dict1",
+    "port": "out"
+   },
+   "to": {
+    "node": "penalty1",
+    "port": "in"
+   }
+  },
+  {
+   "from": {
+    "node": "typo",
+    "port": "r2"
+   },
+   "to": {
+    "node": "kana2",
+    "port": "in"
+   }
+  },
+  {
+   "from": {
+    "node": "kana2",
+    "port": "out"
+   },
+   "to": {
+    "node": "dict2",
+    "port": "in"
+   }
+  },
+  {
+   "from": {
+    "node": "dict2",
+    "port": "out"
+   },
+   "to": {
+    "node": "penalty2",
+    "port": "in"
+   }
+  },
+  {
+   "from": {
+    "node": "typo",
+    "port": "r3"
+   },
+   "to": {
+    "node": "kana3",
+    "port": "in"
+   }
+  },
+  {
+   "from": {
+    "node": "kana3",
+    "port": "out"
+   },
+   "to": {
+    "node": "dict3",
+    "port": "in"
+   }
+  },
+  {
+   "from": {
+    "node": "dict3",
+    "port": "out"
+   },
+   "to": {
+    "node": "penalty3",
+    "port": "in"
+   }
+  },
+  {
+   "from": {
+    "node": "penalty0",
+    "port": "out"
+   },
+   "to": {
+    "node": "merge01",
+    "port": "a"
+   }
+  },
+  {
+   "from": {
+    "node": "penalty1",
+    "port": "out"
+   },
+   "to": {
+    "node": "merge01",
+    "port": "b"
+   }
+  },
+  {
+   "from": {
+    "node": "penalty2",
+    "port": "out"
+   },
+   "to": {
+    "node": "merge23",
+    "port": "a"
+   }
+  },
+  {
+   "from": {
+    "node": "penalty3",
+    "port": "out"
+   },
+   "to": {
+    "node": "merge23",
+    "port": "b"
+   }
+  },
+  {
+   "from": {
+    "node": "merge01",
+    "port": "out"
+   },
+   "to": {
+    "node": "merge",
+    "port": "a"
+   }
+  },
+  {
+   "from": {
+    "node": "merge23",
+    "port": "out"
+   },
+   "to": {
+    "node": "merge",
+    "port": "b"
+   }
+  },
+  {
+   "from": {
+    "node": "merge",
+    "port": "out"
+   },
+   "to": {
+    "node": "select",
+    "port": "in"
+   }
+  },
+  {
+   "from": {
+    "node": "select",
+    "port": "out"
+   },
+   "to": {
+    "node": "text",
+    "port": "in"
+   }
+  }
+ ]
+}
