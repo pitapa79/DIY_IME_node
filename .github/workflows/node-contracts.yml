@@ -34,21 +34,25 @@ jobs:
           curl -sSfL -o "$RUNNER_TEMP/SKK-JISYO.L" https://raw.githubusercontent.com/skk-dev/dict/master/SKK-JISYO.L
           iconv -c -f EUC-JISX0213 -t UTF-8 "$RUNNER_TEMP/SKK-JISYO.L" > "$RUNNER_TEMP/skk.utf8"
           wc -l "$RUNNER_TEMP/skk.utf8"
-      - name: Measure main, ranked before and ranked after
+      - name: Measure read window sizes
         run: |
           $env:SKK_UTF8 = Join-Path $env:RUNNER_TEMP 'skk.utf8'
-          foreach ($ref in 'origin/main', '9586ad8', 'd6e5b0e') {
+          foreach ($ref in 'origin/main', 'd6e5b0e') {
             $dir = Join-Path $env:RUNNER_TEMP ($ref -replace '[/]', '-')
             git worktree add --detach $dir $ref
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Copy-Item bench/read_bench.rs (Join-Path $dir 'src/nodes/dictionary_exact/artifact/read_bench.rs')
-            Add-Content (Join-Path $dir 'src/nodes/dictionary_exact/artifact.rs') "`n#[cfg(test)]`nmod read_bench;"
+            $artifact = Join-Path $dir 'src/nodes/dictionary_exact/artifact.rs'
+            Add-Content $artifact "`n#[cfg(test)]`nmod read_bench;"
             Push-Location $dir
             rustup override set 1.90.0-x86_64-pc-windows-gnu
-            foreach ($run in 1..3) {
-              Write-Host "===== $ref run $run"
-              cargo test --release --locked --all-features --lib read_bench -- --ignored --nocapture --test-threads=1
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            foreach ($window in 16352, 24544, 32736, 65504) {
+              (Get-Content $artifact -Raw) -replace 'pub\(crate\) const WINDOW: usize = \d+;', "pub(crate) const WINDOW: usize = $window;" | Set-Content $artifact -NoNewline
+              foreach ($run in 1..2) {
+                Write-Host "===== $ref window $window run $run"
+                cargo test --release --locked --all-features --lib read_bench -- --ignored --nocapture --test-threads=1
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              }
             }
             Pop-Location
           }
