@@ -28,9 +28,9 @@ jobs:
           $toolchain = Split-Path (Split-Path $compiler)
           $linker = Join-Path $toolchain 'lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained/x86_64-w64-mingw32-gcc.exe'
           "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=$linker" >> $env:GITHUB_ENV
-      - name: Measure 4 KiB (main) and 16 KiB (#156) windows
+      - name: Measure main and window probes
         run: |
-          foreach ($ref in 'origin/main', 'origin/claude/dictionary-window-16k') {
+          foreach ($ref in 'origin/main', 'origin/claude/dictionary-window-probe') {
             $dir = Join-Path $env:RUNNER_TEMP ($ref -replace '[/]', '-')
             git worktree add --detach $dir $ref
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
