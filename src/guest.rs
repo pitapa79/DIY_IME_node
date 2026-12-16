@@ -1,14 +1,17 @@
 //! Experimental, bounded guest wire. This is not the Core/Session management API.
 use crate::{
-    Packet,
+    Candidate, ChoiceOption, Packet,
     node::{
         CoreError, InputMode, Inputs, Node, NodeDefinition, OutputValue, Outputs, PrepareResources,
         RunContext, RuntimeInput,
     },
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 pub mod service;
 
@@ -362,7 +365,7 @@ fn inputs(
     }
     Ok(result)
 }
-fn outputs(definition: &NodeDefinition, outputs: Outputs) -> Result<Value, CoreError> {
+fn outputs(definition: &NodeDefinition, outputs: Outputs) -> Result<Data, CoreError> {
     if outputs.len() != definition.outputs.len()
         || outputs
             .keys()
@@ -373,52 +376,141 @@ fn outputs(definition: &NodeDefinition, outputs: Outputs) -> Result<Value, CoreE
             "Node did not return exactly its declared outputs",
         ));
     }
-    let mut result = BTreeMap::new();
-    for (name, value) in outputs {
-        let port = definition.outputs.iter().find(|p| p.id == name).unwrap();
-        let value = match value {
-            OutputValue::NoOutput => WireValue::NoOutput {},
-            OutputValue::Data(packet) => {
-                packet
-                    .validate()
-                    .map_err(|e| CoreError::new("invalid-packet", e.to_string()))?;
-                if !port.root.accepts(&packet.root) {
-                    return Err(CoreError::new(
-                        "invalid-root",
-                        "output root does not match port",
-                    ));
-                }
-                WireValue::Data {
-                    packet: (*packet).clone(),
-                }
+    for (name, value) in &outputs {
+        let port = definition.outputs.iter().find(|p| p.id == *name).unwrap();
+        if let OutputValue::Data(packet) = value {
+            packet
+                .validate()
+                .map_err(|e| CoreError::new("invalid-packet", e.to_string()))?;
+            if !port.root.accepts(&packet.root) {
+                return Err(CoreError::new(
+                    "invalid-root",
+                    "output root does not match port",
+                ));
             }
-        };
-        result.insert(name, value);
+        }
     }
-    serde_json::to_value(result)
-        .map_err(|_| CoreError::new("guest-json", "output serialization failed"))
+    Ok(Data::Outputs(outputs))
 }
-fn dispatch(request: Request) -> Result<Value, CoreError> {
+/// Reply data. Outputs are written straight from the packets, in the same bytes that the
+/// former `serde_json::Value` produced (object keys in sorted order), without building one.
+pub(crate) enum Data {
+    Json(Value),
+    Outputs(Outputs),
+}
+impl Serialize for Data {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Json(value) => value.serialize(serializer),
+            Self::Outputs(outputs) => serializer.collect_map(
+                outputs
+                    .iter()
+                    .map(|(name, value)| (name, SortedKeys(value))),
+            ),
+        }
+    }
+}
+/// Serializes with object keys in sorted order, matching `serde_json::Value`.
+struct SortedKeys<'a, T>(&'a T);
+impl Serialize for SortedKeys<'_, OutputValue> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        match self.0 {
+            OutputValue::Data(packet) => {
+                map.serialize_entry("packet", &SortedKeys(&**packet))?;
+                map.serialize_entry("state", "data")?;
+            }
+            OutputValue::NoOutput => map.serialize_entry("state", "noOutput")?,
+        }
+        map.end()
+    }
+}
+impl Serialize for SortedKeys<'_, Packet> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("root", &SortedKeys(&self.0.root))?;
+        map.serialize_entry("version", &self.0.version)?;
+        map.end()
+    }
+}
+impl Serialize for SortedKeys<'_, Candidate> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        match self.0 {
+            Candidate::Text { text, meta } => {
+                // TextMeta already declares its keys in sorted order (reading, sourceSpan).
+                if let Some(meta) = meta {
+                    map.serialize_entry("meta", meta)?;
+                }
+                map.serialize_entry("text", text)?;
+                map.serialize_entry("type", "text")?;
+            }
+            Candidate::Sequence { items } => {
+                map.serialize_entry("items", &SortedKeys(items))?;
+                map.serialize_entry("type", "sequence")?;
+            }
+            Candidate::Choice { options } => {
+                map.serialize_entry("options", &SortedKeys(options))?;
+                map.serialize_entry("type", "choice")?;
+            }
+        }
+        map.end()
+    }
+}
+impl Serialize for SortedKeys<'_, ChoiceOption> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        if let Some(score) = &self.0.score {
+            map.serialize_entry("score", score)?;
+        }
+        map.serialize_entry("value", &SortedKeys(&self.0.value))?;
+        map.end()
+    }
+}
+impl<T> Serialize for SortedKeys<'_, Vec<T>>
+where
+    for<'a> SortedKeys<'a, T>: Serialize,
+{
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(SortedKeys))
+    }
+}
+/// A definition is fixed per kind/version, and building one (with its JSON schemas) can cost
+/// more than an execute, so each guest instance builds it once.
+fn definition(kind: &str, version: u32, node: &dyn Node) -> Arc<NodeDefinition> {
+    static BUILT: Mutex<Vec<(String, u32, Arc<NodeDefinition>)>> = Mutex::new(Vec::new());
+    let mut built = BUILT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, _, definition)) = built.iter().find(|(k, v, _)| k == kind && *v == version) {
+        return definition.clone();
+    }
+    let definition = Arc::new(node.definition());
+    built.push((kind.into(), version, definition.clone()));
+    definition
+}
+fn dispatch(request: Request) -> Result<Data, CoreError> {
     if request.api_version != API_VERSION {
         return Err(CoreError::new("guest-version", "unsupported guest API"));
     }
     let node = make_node(&request.node.kind, request.node.version)?;
-    let definition = node.definition();
+    let definition = definition(&request.node.kind, request.node.version, &*node);
     match request.operation {
         Operation::Resume { .. } => Err(CoreError::new(
             "guest-operation",
             "pure Node cannot resume a service operation",
         )),
-        Operation::Describe {} => serde_json::to_value(definition)
+        Operation::Describe {} => serde_json::to_value(&*definition)
+            .map(Data::Json)
             .map_err(|_| CoreError::new("guest-json", "definition serialization failed")),
         Operation::Validate { config } => {
             node.validate_config(&config)?;
-            Ok(json!({"valid":true}))
+            Ok(Data::Json(json!({"valid":true})))
         }
         Operation::Prepare { config, resources } => {
             node.validate_config(&config)?;
             let prepared = node.prepare(&config, &mut Snapshots(resources))?;
-            Ok(json!({"valid":true,"prepared":prepared.is_some()}))
+            Ok(Data::Json(
+                json!({"valid":true,"prepared":prepared.is_some()}),
+            ))
         }
         Operation::Execute {
             config,
@@ -461,29 +553,55 @@ fn dispatch(request: Request) -> Result<Value, CoreError> {
         }
     }
 }
+// Field order is the sorted key order of the former `json!` replies.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Success<'a> {
+    api_version: u32,
+    data: &'a Data,
+    ok: bool,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Failure<'a> {
+    api_version: u32,
+    error: &'a CoreError,
+    ok: bool,
+}
 fn failure(error: CoreError) -> Vec<u8> {
-    serde_json::to_vec(&json!({"apiVersion":API_VERSION,"ok":false,"error":error})).unwrap()
+    serde_json::to_vec(&Failure {
+        api_version: API_VERSION,
+        error: &error,
+        ok: false,
+    })
+    .unwrap()
+}
+pub(crate) fn reply(result: Result<Data, CoreError>) -> Vec<u8> {
+    match result {
+        Ok(data) => match serde_json::to_vec(&Success {
+            api_version: API_VERSION,
+            data: &data,
+            ok: true,
+        }) {
+            Ok(bytes) if bytes.len() <= MAX_MESSAGE_BYTES => bytes,
+            _ => failure(CoreError::new(
+                "guest-limit",
+                "guest response exceeds limit",
+            )),
+        },
+        Err(error) => failure(error),
+    }
 }
 /// Decode one bounded request; errors never echo raw request bytes.
 pub fn handle(bytes: &[u8]) -> Vec<u8> {
     if bytes.len() > MAX_MESSAGE_BYTES {
         return failure(CoreError::new("guest-limit", "guest message exceeds limit"));
     }
-    let result = serde_json::from_slice::<Request>(bytes)
-        .map_err(|_| CoreError::new("guest-json", "invalid guest request"))
-        .and_then(dispatch);
-    match result {
-        Ok(data) => {
-            match serde_json::to_vec(&json!({"apiVersion":API_VERSION,"ok":true,"data":data})) {
-                Ok(bytes) if bytes.len() <= MAX_MESSAGE_BYTES => bytes,
-                _ => failure(CoreError::new(
-                    "guest-limit",
-                    "guest response exceeds limit",
-                )),
-            }
-        }
-        Err(error) => failure(error),
-    }
+    reply(
+        serde_json::from_slice::<Request>(bytes)
+            .map_err(|_| CoreError::new("guest-json", "invalid guest request"))
+            .and_then(dispatch),
+    )
 }
 
 #[cfg(all(target_arch = "wasm32", not(feature = "custom-guest")))]
@@ -541,8 +659,16 @@ pub(crate) fn artifact_inputs(
 pub(crate) fn artifact_outputs(
     definition: &NodeDefinition,
     values: Outputs,
-) -> Result<Value, CoreError> {
+) -> Result<Data, CoreError> {
     outputs(definition, values)
+}
+#[cfg(feature = "dictionary-artifact")]
+pub(crate) fn artifact_definition(
+    kind: &str,
+    version: u32,
+    node: &dyn Node,
+) -> Arc<NodeDefinition> {
+    definition(kind, version, node)
 }
 
 // Independent per-kind releases (docs/independent-node-releases.md). Appended
