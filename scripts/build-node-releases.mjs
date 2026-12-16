@@ -27,6 +27,9 @@ const FEATURES = new Set(['adopted-optional']);
 // Approved service Nodes that live in their own crate (Node #140). They are built
 // without the kind selection and request the authority listed here.
 export const SERVICE_CRATES = {
+  'experimental.dictionary-exact-merge': {
+    package: 'dictionary-exact-merge', wasm: 'dictionary_exact_merge.wasm', capabilities: [],
+  },
   'text.zenzai-convert': {
     package: 'diyime2-zenzai-convert-guest', wasm: 'diyime2_zenzai_convert_guest.wasm',
     capabilities: [{ id: 'inference.use', binding: 'zenz' }],

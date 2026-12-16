@@ -1,6 +1,13 @@
 use super::*;
 use diy_ime2_nodes::nodes::dictionary_exact::ExactDictionary;
 
+#[test]
+fn release_definition_matches_guest() {
+    let expected: Value = serde_json::from_str(include_str!("../definition.json")).unwrap();
+    assert_eq!(serde_json::to_value(Merge.definition()).unwrap(), expected);
+    Merge.validate_config(&expected["defaultConfig"]).unwrap();
+}
+
 fn search(rows: &str, key: &str) -> OutputValue {
     let tsv = format!("reading\tsurface\tweight\n{rows}");
     let dict = ExactDictionary::from_tsv_bytes(tsv.as_bytes()).unwrap();

@@ -182,6 +182,15 @@
    "packageBytes": 445570
   },
   {
+   "kind": "experimental.dictionary-exact-merge",
+   "version": "0.2.0",
+   "features": [],
+   "moduleSha256": "1f8af7482cf69ef1b6a4dc1de3094a6fc02cc284db1b6de452e1f28f1c6a5335",
+   "moduleBytes": 303636,
+   "packageSha256": "60ef5b894f4ea9bf16bb16f336322d4b3c033cba2793b781c8b9d18e18d47a31",
+   "packageBytes": 304736
+  },
+  {
    "kind": "experimental.flow-branch",
    "version": "0.2.0",
    "features": [
