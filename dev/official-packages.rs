@@ -368,10 +368,16 @@ mod producer {
     /// Approved service Nodes that live in their own crates, with the
     /// definition their module answers (checked by the crate's own tests).
     #[cfg(feature = "adopted-optional")]
-    const SERVICE_DEFINITIONS: &[(&str, &[u8])] = &[(
-        "text.zenzai-convert",
-        include_bytes!("../wasm/zenzai-convert/definition.json"),
-    )];
+    const SERVICE_DEFINITIONS: &[(&str, &[u8])] = &[
+        (
+            "experimental.dictionary-exact-merge",
+            include_bytes!("../wasm/dictionary-exact-merge/definition.json"),
+        ),
+        (
+            "text.zenzai-convert",
+            include_bytes!("../wasm/zenzai-convert/definition.json"),
+        ),
+    ];
     /// The authority each independent release requests. Every other kind requests none.
     #[cfg(feature = "adopted-optional")]
     fn release_capabilities(kind: &str) -> Value {
@@ -523,7 +529,7 @@ mod producer {
                 return Err(invalid("service definition differs"));
             }
         }
-        if definitions.len() != 57 {
+        if definitions.len() != 58 {
             return Err(invalid("approved inventory differs"));
         }
         let releases = releases(ledger)?;
@@ -766,7 +772,7 @@ mod producer {
                     .iter()
                     .map(|(kind, _)| (*kind).to_owned()),
             );
-            assert_eq!(kinds.len(), 57);
+            assert_eq!(kinds.len(), 58);
             let modules: std::collections::BTreeMap<_, _> = kinds
                 .iter()
                 .map(|kind| {
@@ -789,7 +795,7 @@ mod producer {
             let (second, other) = independent_items(&draft, &modules, &"b".repeat(40)).unwrap();
             assert_eq!(index["packages"], other["packages"]);
             assert_ne!(index["source"], other["source"]);
-            assert_eq!(first.len(), 57);
+            assert_eq!(first.len(), 58);
             for ((one, module), (two, _)) in first.iter().zip(&second) {
                 assert_eq!(one.manifest, two.manifest);
                 let manifest: Value = serde_json::from_slice(&one.manifest).unwrap();

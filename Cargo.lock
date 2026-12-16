@@ -12,6 +12,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictionary-exact-merge"
+version = "0.1.0"
+dependencies = [
+ "diy-ime2-nodes",
+ "serde_json",
+]
+
+[[package]]
 name = "diy-ime2-nodes"
 version = "0.1.0"
 dependencies = [
