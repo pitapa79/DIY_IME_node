@@ -313,11 +313,21 @@ fn indexed_lookup_matches_a_full_scan_reference() {
                     score: Some(*score),
                 })
                 .collect();
+            let expected = Packet::new(Candidate::Choice { options: expected });
+            // 組み立てた直後の1回目（全件走査）と、2回目以降（索引）の両方を確かめる。
+            let fresh = FuzzyDictionary::from_tsv_bytes(tsv.as_bytes()).unwrap();
+            assert_eq!(
+                fresh
+                    .lookup_packet(&text(&input), limit, max_distance)
+                    .unwrap(),
+                expected,
+                "first lookup: input {input} maxDistance {max_distance} limit {limit}"
+            );
             assert_eq!(
                 dictionary
                     .lookup_packet(&text(&input), limit, max_distance)
                     .unwrap(),
-                Packet::new(Candidate::Choice { options: expected }),
+                expected,
                 "input {input} maxDistance {max_distance} limit {limit}"
             );
         }
