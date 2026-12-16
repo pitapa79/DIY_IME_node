@@ -8,7 +8,7 @@ use std::fmt;
 
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
-use crate::{Candidate, ChoiceOption, TextMeta};
+use crate::{Candidate, ChoiceOption, Packet, TextMeta};
 
 /// 候補の種類を表すタグ。
 enum Kind {
@@ -358,6 +358,83 @@ fn finish<'de, A: SeqAccess<'de>>(
 impl<'de> Deserialize<'de> for Candidate {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(CandidateVisitor { nested: false })
+    }
+}
+
+/// 内部タグ付きの値の中にある [`Packet`]。
+///
+/// 派生実装では、そうした Packet は外側の値ごと中間表現に写されてから読まれ、
+/// 最上位の候補もタグに種類の番号を使えました。JSON から直接読む場合も同じ
+/// 受理範囲になるよう、最上位の候補を入れ子の候補と同じに読みます。
+/// ゲストの入力値を読むためのもので、それ以外では [`Packet`] を使います。
+#[doc(hidden)]
+pub struct PacketInTaggedValue(pub Packet);
+
+impl<'de> Deserialize<'de> for PacketInTaggedValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        const FIELDS: &[&str] = &["version", "root"];
+        enum Field {
+            Version,
+            Root,
+        }
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct FieldVisitor;
+                impl Visitor<'_> for FieldVisitor {
+                    type Value = Field;
+                    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        formatter.write_str("field identifier")
+                    }
+                    fn visit_str<E: de::Error>(self, value: &str) -> Result<Field, E> {
+                        match value {
+                            "version" => Ok(Field::Version),
+                            "root" => Ok(Field::Root),
+                            other => Err(E::unknown_field(other, FIELDS)),
+                        }
+                    }
+                }
+                deserializer.deserialize_identifier(FieldVisitor)
+            }
+        }
+        struct PacketVisitor;
+        impl<'de> Visitor<'de> for PacketVisitor {
+            type Value = PacketInTaggedValue;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("struct Packet")
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<PacketInTaggedValue, A::Error> {
+                let mut version = None;
+                let mut root = None;
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::Version => set(&mut version, map.next_value::<u32>()?, "version")?,
+                        Field::Root => set(&mut root, map.next_value::<Nested>()?.0, "root")?,
+                    }
+                }
+                let version = version.ok_or_else(|| de::Error::missing_field("version"))?;
+                let root = root.ok_or_else(|| de::Error::missing_field("root"))?;
+                Ok(PacketInTaggedValue(Packet { version, root }))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<PacketInTaggedValue, A::Error> {
+                let version = seq.next_element::<u32>()?.ok_or_else(|| {
+                    de::Error::invalid_length(0, &"struct Packet with 2 elements")
+                })?;
+                let root = seq.next_element::<Nested>()?.ok_or_else(|| {
+                    de::Error::invalid_length(1, &"struct Packet with 2 elements")
+                })?;
+                Ok(PacketInTaggedValue(Packet {
+                    version,
+                    root: root.0,
+                }))
+            }
+        }
+        deserializer.deserialize_struct("Packet", FIELDS, PacketVisitor)
     }
 }
 

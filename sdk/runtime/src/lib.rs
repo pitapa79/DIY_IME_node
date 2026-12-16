@@ -13,6 +13,8 @@ pub mod tree;
 mod validation;
 
 mod candidate_de;
+#[doc(hidden)]
+pub use candidate_de::PacketInTaggedValue;
 pub use json::{MAX_JSON_CANDIDATE_DEPTH, PacketJsonError};
 use serde::{Deserialize, Serialize};
 pub use validation::ValidationError;
