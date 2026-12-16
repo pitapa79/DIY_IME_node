@@ -246,3 +246,80 @@ fn pure_api_agrees_with_the_prepared_node() {
         OutputValue::NoOutput
     );
 }
+
+/// 小さな文字集合の辞書で、全読みとの完全な編集距離表から作った期待順序と一致する。
+#[test]
+fn indexed_lookup_matches_a_full_scan_reference() {
+    fn distance(a: &[char], b: &[char]) -> usize {
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for (i, x) in a.iter().enumerate() {
+            let mut diagonal = row[0];
+            row[0] = i + 1;
+            for (j, y) in b.iter().enumerate() {
+                let above = row[j + 1];
+                row[j + 1] = (above + 1)
+                    .min(row[j] + 1)
+                    .min(diagonal + usize::from(x != y));
+                diagonal = above;
+            }
+        }
+        row[b.len()]
+    }
+    let alphabet = ['あ', 'い', 'う', 'か', 'き', 'ア', 'a', '漢'];
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = |bound: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state as usize % bound
+    };
+    let mut tsv = String::from("reading\tsurface\tweight\n");
+    let mut rows: std::collections::BTreeMap<String, Vec<(String, f64)>> = Default::default();
+    for line in 0..600 {
+        let reading: String = (0..1 + next(5))
+            .map(|_| alphabet[next(alphabet.len())])
+            .collect();
+        let surface = format!("候補{line}");
+        tsv.push_str(&format!("{reading}\t{surface}\t{line}\n"));
+        rows.entry(reading)
+            .or_default()
+            .push((surface, line as f64));
+    }
+    let dictionary = FuzzyDictionary::from_tsv_bytes(tsv.as_bytes()).unwrap();
+    for query in 0..300 {
+        let input: String = (0..1 + next(6))
+            .map(|_| alphabet[next(alphabet.len())])
+            .collect();
+        let chars: Vec<char> = input.chars().collect();
+        for max_distance in 0..=3 {
+            let mut expected: Vec<(usize, &String, &(String, f64))> = rows
+                .iter()
+                .filter_map(|(reading, entries)| {
+                    let d = distance(&chars, &reading.chars().collect::<Vec<_>>());
+                    (d <= max_distance).then_some((d, reading, entries))
+                })
+                .flat_map(|(d, reading, entries)| entries.iter().map(move |e| (d, reading, e)))
+                .collect();
+            expected.sort_by_key(|(d, ..)| *d);
+            let limit = [1, 7, 64, MAX_LIMIT][query % 4];
+            let expected: Vec<ChoiceOption> = expected
+                .into_iter()
+                .take(limit)
+                .map(|(_, _, (surface, score))| ChoiceOption {
+                    value: Candidate::Text {
+                        text: surface.clone(),
+                        meta: None,
+                    },
+                    score: Some(*score),
+                })
+                .collect();
+            assert_eq!(
+                dictionary
+                    .lookup_packet(&text(&input), limit, max_distance)
+                    .unwrap(),
+                Packet::new(Candidate::Choice { options: expected }),
+                "input {input} maxDistance {max_distance} limit {limit}"
+            );
+        }
+    }
+}
