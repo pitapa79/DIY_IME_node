@@ -168,6 +168,7 @@ mod probe {
      config_new:[unsafe extern "C" fn()->P] =>"wasm_config_new",
      fuel_enable:[unsafe extern "C" fn(P,bool)] =>"wasmtime_config_consume_fuel_set",
      opt_level:[unsafe extern "C" fn(P,u8)] =>"wasmtime_config_cranelift_opt_level_set",
+     strategy:[unsafe extern "C" fn(P,u8)] =>"wasmtime_config_strategy_set",
      engine_new:[unsafe extern "C" fn(P)->P] =>"wasm_engine_new_with_config",
      engine_delete:[unsafe extern "C" fn(P)] =>"wasm_engine_delete",
      store_new:[unsafe extern "C" fn(P,P,Option<unsafe extern "C" fn(P)>)->P] =>"wasmtime_store_new",
@@ -263,6 +264,10 @@ mod probe {
                 // Scratch only: 0 = WASMTIME_OPT_LEVEL_NONE as the Main Host uses.
                 if std::env::var("DIYIME_BENCH_OPT_NONE").is_ok() {
                     (api.opt_level)(config, 0);
+                }
+                // Scratch only: 2 = WASMTIME_STRATEGY_WINCH as the Main Host's generic path uses.
+                if std::env::var("DIYIME_BENCH_WINCH").is_ok() {
+                    (api.strategy)(config, 2);
                 }
                 let engine = (api.engine_new)(config);
                 if engine.is_null() {

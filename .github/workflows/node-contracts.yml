@@ -70,12 +70,13 @@ jobs:
           node bench/opt-gen.mjs requests | Out-Null
           $cases = 'describe:2000', 'romaji19:2000', 'romaji190:500', 'select10:1000', 'select200:100', 'stringify100:200', 'dedup20:500', 'dedup200:50', 'dedup2000:5'
           $variants = 'main-s', 'main-3c1', 'stack-s', 'stack-3', 'stack-3c1'
-          foreach ($mode in 'none', 'speed') {
-            if ($mode -eq 'none') { $env:DIYIME_BENCH_OPT_NONE = '1' } else { Remove-Item Env:DIYIME_BENCH_OPT_NONE -ErrorAction SilentlyContinue }
+          $env:DIYIME_BENCH_OPT_NONE = '1'
+          foreach ($mode in 'winch') {
+            $env:DIYIME_BENCH_WINCH = '1'
             foreach ($c in $cases) {
               $name, $n = $c -split ':'
               $env:DIYIME_BENCH_REPEAT = $n
-              $line = "RESULT cranelift-{0,-5} {1,-13}" -f $mode, $name
+              $line = "RESULT {0,-5} {1,-13}" -f $mode, $name
               foreach ($v in $variants) {
                 $wasm = (Resolve-Path "wasm-variants/$v.wasm").Path
                 $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -89,8 +90,7 @@ jobs:
             }
           }
           Remove-Item Env:DIYIME_BENCH_REPEAT
-          foreach ($mode in 'none', 'speed') {
-            if ($mode -eq 'none') { $env:DIYIME_BENCH_OPT_NONE = '1' } else { Remove-Item Env:DIYIME_BENCH_OPT_NONE -ErrorAction SilentlyContinue }
+          foreach ($mode in 'winch') {
             foreach ($v in $variants) {
               $wasm = (Resolve-Path "wasm-variants/$v.wasm").Path
               $best = [double]::MaxValue
@@ -100,6 +100,6 @@ jobs:
                 $sw.Stop()
                 $best = [Math]::Min($best, $sw.Elapsed.TotalMilliseconds)
               }
-              "STARTUP cranelift-{0,-5} {1,-9} {2:N1}ms" -f $mode, $v, $best
+              "STARTUP {0,-5} {1,-9} {2:N1}ms" -f $mode, $v, $best
             }
           }
