@@ -8,7 +8,7 @@ use crate::{
 };
 use regex::Regex;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 pub const KIND: &str = "experimental.text-regex-search";
 const MAX_PATTERN_BYTES: usize = 1024;
 const COMPILED_SIZE_LIMIT: usize = 1024 * 1024;
@@ -49,12 +49,26 @@ fn settings(config: &Value) -> Result<Settings, CoreError> {
     }
     Ok(settings)
 }
-fn compile(settings: &Settings) -> Result<Regex, CoreError> {
-    regex::RegexBuilder::new(&settings.pattern)
-        .size_limit(COMPILED_SIZE_LIMIT)
-        .dfa_size_limit(COMPILED_SIZE_LIMIT)
-        .build()
-        .map_err(|e| CoreError::new("invalid-pattern", e.to_string()))
+/// The last pattern compiled, with its program and search caches. Compiling
+/// depends only on the pattern and the fixed limits, so a later call with the
+/// same pattern (the guest validates, then executes) uses the same program
+/// instead of compiling and warming a new one.
+static LAST: Mutex<Option<(String, Regex)>> = Mutex::new(None);
+fn with_regex<T>(settings: &Settings, f: impl FnOnce(&Regex) -> T) -> Result<T, CoreError> {
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if last
+        .as_ref()
+        .is_none_or(|(pattern, _)| *pattern != settings.pattern)
+    {
+        let regex = regex::RegexBuilder::new(&settings.pattern)
+            .size_limit(COMPILED_SIZE_LIMIT)
+            .dfa_size_limit(COMPILED_SIZE_LIMIT)
+            .build()
+            .map_err(|e| CoreError::new("invalid-pattern", e.to_string()))?;
+        *last = Some((settings.pattern.clone(), regex));
+    }
+    let (_, regex) = last.as_ref().expect("compiled above");
+    Ok(f(regex))
 }
 fn search(text: &str, regex: &Regex, limit: usize) -> Packet {
     let mut items = Vec::new();
@@ -91,7 +105,7 @@ impl Node for TextRegexSearch {
     }
     fn validate_config(&self, config: &Value) -> Result<(), CoreError> {
         let settings = settings(config)?;
-        compile(&settings).map(|_| ())
+        with_regex(&settings, |_| ())
     }
     fn execute(
         &self,
@@ -100,7 +114,8 @@ impl Node for TextRegexSearch {
         config: &Value,
     ) -> Result<Outputs, CoreError> {
         let settings = settings(config)?;
-        let regex = compile(&settings)?;
+        // A bad pattern is still reported before anything about the input.
+        with_regex(&settings, |_| ())?;
         let output = match inputs.get("in") {
             Some(OutputValue::Data(packet)) => {
                 packet
@@ -109,7 +124,9 @@ impl Node for TextRegexSearch {
                 let Candidate::Text { text, .. } = &packet.root else {
                     return Err(CoreError::new("invalid-root", "expected Text"));
                 };
-                OutputValue::Data(Arc::new(search(text, &regex, settings.limit)))
+                OutputValue::Data(Arc::new(with_regex(&settings, |regex| {
+                    search(text, regex, settings.limit)
+                })?))
             }
             Some(OutputValue::NoOutput) => OutputValue::NoOutput,
             None => return Err(CoreError::new("missing-input", "required input: in")),

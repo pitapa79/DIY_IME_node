@@ -186,3 +186,36 @@ fn registry_and_engine_use_the_actual_node() {
         &expected_packet(case)
     );
 }
+#[test]
+fn alternating_patterns_each_use_their_own_program() {
+    let digits = json!({ "pattern": "[0-9]+", "limit": 8 });
+    let kana = json!({ "pattern": "[ぁ-ん]+", "limit": 8 });
+    let texts = |output: OutputValue| -> Vec<String> {
+        let OutputValue::Data(packet) = output else {
+            panic!("expected data")
+        };
+        let Candidate::Sequence { items } = &packet.root else {
+            panic!("expected Sequence")
+        };
+        items
+            .iter()
+            .map(|item| match item {
+                Candidate::Text { text, .. } => text.clone(),
+                _ => panic!("expected Text"),
+            })
+            .collect()
+    };
+    for _ in 0..3 {
+        TextRegexSearch.validate_config(&digits).unwrap();
+        assert_eq!(
+            texts(run(data("あ12い345"), &digits).unwrap()),
+            ["12", "345"]
+        );
+        assert_eq!(texts(run(data("あ12い345"), &kana).unwrap()), ["あ", "い"]);
+        let broken = json!({ "pattern": "(", "limit": 8 });
+        assert_eq!(
+            run(data("あ"), &broken).unwrap_err().code,
+            "invalid-pattern"
+        );
+    }
+}
