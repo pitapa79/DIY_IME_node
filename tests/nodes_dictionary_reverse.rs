@@ -186,3 +186,61 @@ fn pure_api_agrees_with_the_prepared_node() {
         OutputValue::NoOutput
     );
 }
+
+/// 小さな文字集合の辞書で、元の行順に表記を照合した期待結果と一致する。
+/// 組み立て直後の1回目の検索と、索引を使う2回目以降の検索の両方を確かめる。
+#[test]
+fn indexed_lookup_matches_a_row_order_reference() {
+    let readings = ["あ", "い", "あい", "か", "漢", "a"];
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = |bound: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state as usize % bound
+    };
+    let mut tsv = String::from("reading\tsurface\tweight\n");
+    let mut rows: Vec<(String, String, f64)> = Vec::new();
+    for line in 0..300 {
+        let reading = readings[next(readings.len())];
+        let surface = format!("表記{}", next(80));
+        // 同じ読み・表記の組と、読みあたり64件を超える行は辞書に入れない。
+        if rows.iter().any(|row| row.0 == reading && row.1 == surface)
+            || rows.iter().filter(|row| row.0 == reading).count() == 64
+        {
+            continue;
+        }
+        tsv.push_str(&format!("{reading}\t{surface}\t{line}\n"));
+        rows.push((reading.into(), surface, line as f64));
+    }
+    let dictionary = ReverseDictionary::from_tsv_bytes(tsv.as_bytes()).unwrap();
+    for query in 0..300 {
+        let input = format!("表記{}", next(90));
+        let limit = [1, 3, 64, 1024][query % 4];
+        let expected = Packet::new(Candidate::Choice {
+            options: rows
+                .iter()
+                .filter(|row| row.1 == input)
+                .take(limit)
+                .map(|(reading, _, score)| ChoiceOption {
+                    value: Candidate::Text {
+                        text: reading.clone(),
+                        meta: None,
+                    },
+                    score: Some(*score),
+                })
+                .collect(),
+        });
+        let fresh = ReverseDictionary::from_tsv_bytes(tsv.as_bytes()).unwrap();
+        assert_eq!(
+            fresh.lookup_packet(&text(&input), limit).unwrap(),
+            expected,
+            "first lookup: input {input} limit {limit}"
+        );
+        assert_eq!(
+            dictionary.lookup_packet(&text(&input), limit).unwrap(),
+            expected,
+            "input {input} limit {limit}"
+        );
+    }
+}
