@@ -212,10 +212,10 @@ fn all_original_source_failures_are_checked_before_returning_an_artifact() {
 #[test]
 fn invalid_header_config_offsets_and_candidate_bytes_are_errors() {
     let original = build("a\tA\t1").bytes;
-    let slot = HEADER_BYTES + "dictionary.tsv".len();
+    let slot = HEADER_BYTES + "dictionary.tsv".len() + 8;
     let candidate = u64_at(&original, slot + 20).unwrap() as usize;
     let mut mutations = Vec::new();
-    for (offset, value) in [(0, 0), (8, 2), (12, 0), (16, 0), (20, 0), (24, 0)] {
+    for (offset, value) in [(0, 0), (8, 1), (12, 0), (16, 0), (20, 0), (24, 0)] {
         let mut bytes = original.clone();
         bytes[offset] = value;
         mutations.push(bytes);
@@ -276,7 +276,7 @@ fn maximum_unicode_candidates_survive_pages_without_truncation() {
     let source = format!("reading\tsurface\tweight\n{rows}");
     assert!(source.len() < MAX_FILE_BYTES);
     let mut memory = compare(source.as_bytes(), &["a"]);
-    let slot = HEADER_BYTES + "dictionary.tsv".len();
+    let slot = HEADER_BYTES + "dictionary.tsv".len() + 8;
     let candidate = u64_at(&memory.bytes, slot + 20).unwrap();
     assert!(
         u32_at(&memory.bytes, slot + 28).unwrap() as usize
@@ -338,9 +338,10 @@ fn windowed_search_keeps_outputs_and_bounds_host_reads() {
         assert!(memory.reads.iter().all(|(_, length)| *length <= WINDOW));
         most = most.max(memory.reads.len());
     }
-    // Header and path, about five halvings, one entry window, one reading
-    // with its candidates. A plain binary search needed up to 15.
-    assert!(most <= 8, "{most} reads");
+    // Header with path and fence, one fence block, then one reading with its
+    // candidates; colliding hashes add one reading each. A plain binary
+    // search needed up to 15.
+    assert!(most <= 5, "{most} reads");
     // A small dictionary is answered from the first read.
     let mut memory = build("a\tA\t1\nb\tB\t2");
     lookup(&mut memory, &config(), &input("b")).unwrap();
