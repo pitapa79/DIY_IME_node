@@ -126,6 +126,43 @@ fn ranked_dictionary(count: usize) -> (Vec<u8>, Vec<String>) {
     (data, keys.into_values().collect())
 }
 
+
+fn ranked_skk() -> (Vec<u8>, Vec<String>) {
+    let Ok(path) = std::env::var("SKK_UTF8") else { return (Vec::new(), Vec::new()) };
+    let source = std::fs::read_to_string(path).unwrap();
+    let mut keys = std::collections::BTreeMap::new();
+    for line in source.lines().filter(|line| !line.starts_with(';')) {
+        let Some((key, rest)) = line.split_once(' ') else { continue };
+        let candidates: Vec<&str> = rest
+            .split('/')
+            .map(|c| c.split(';').next().unwrap())
+            .filter(|c| !c.is_empty())
+            .take(1024)
+            .collect();
+        if candidates.is_empty() { continue; }
+        let utf16: Vec<u8> = key.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let mut record = utf16.clone();
+        for candidate in candidates {
+            record.extend([0, 0]);
+            record.extend(candidate.encode_utf16().flat_map(u16::to_le_bytes));
+        }
+        keys.insert(utf16, (key.to_string(), record));
+    }
+    let mut data = b"DIYSORT2".to_vec();
+    data.extend((keys.len() as u32).to_le_bytes());
+    let mut offset = 0u32;
+    data.extend(offset.to_le_bytes());
+    let mut records: Vec<u8> = Vec::new();
+    for (_, (_, record)) in &keys {
+        offset += record.len() as u32;
+        data.extend(offset.to_le_bytes());
+        records.extend(record);
+    }
+    data.extend(records);
+    compact::validate(&data).unwrap();
+    (data, keys.into_values().map(|(key, _)| key).collect())
+}
+
 fn text(value: &str) -> OutputValue {
     OutputValue::Data(Arc::new(Packet::new(Candidate::Text { text: value.into(), meta: None })))
 }
@@ -159,8 +196,9 @@ fn measure_reads() {
         for q in &qs { lookup(&mut piped, &config, &text(q)).unwrap(); }
         println!("exact groups={groups:>6} piped {:.1} us/lookup", start.elapsed().as_secs_f64() * 1e6 / qs.len() as f64);
     }
-    for count in [1000usize, 20_000, 175_789] {
-        let (bytes, readings) = ranked_dictionary(count);
+    for count in [1000usize, 20_000, 175_789, 0] {
+        let (bytes, readings) = if count == 0 { ranked_skk() } else { ranked_dictionary(count) };
+        if bytes.is_empty() { continue; }
         let qs = queries(&readings);
         let (mut reads, mut max, mut total) = (0, 0, 0);
         for q in &qs {
@@ -176,23 +214,5 @@ fn measure_reads() {
         let start = std::time::Instant::now();
         for q in &qs { compact::lookup(&mut piped, &text(q)).unwrap(); }
         println!("ranked count={count:>6} piped {:.1} us/lookup", start.elapsed().as_secs_f64() * 1e6 / qs.len() as f64);
-    }
-}
-
-#[test]
-#[ignore]
-fn measure_round_trip_by_reply_size() {
-    let bytes = vec![7u8; 64 * 1024];
-    let mut piped = Piped::start(bytes);
-    for size in [16usize, 4064, 8160, 16352] {
-        for _ in 0..500 {
-            piped.read_exact(0, size).unwrap();
-        }
-        let rounds = 5000;
-        let start = std::time::Instant::now();
-        for _ in 0..rounds {
-            piped.read_exact(0, size).unwrap();
-        }
-        println!("round trip reply={size:>5} bytes {:.1} us", start.elapsed().as_secs_f64() * 1e6 / rounds as f64);
     }
 }

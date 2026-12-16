@@ -28,9 +28,16 @@ jobs:
           $toolchain = Split-Path (Split-Path $compiler)
           $linker = Join-Path $toolchain 'lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained/x86_64-w64-mingw32-gcc.exe'
           "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=$linker" >> $env:GITHUB_ENV
-      - name: Measure main and window probes
+      - name: Fetch SKK-JISYO.L for a real key distribution
+        shell: bash
         run: |
-          foreach ($ref in 'origin/main', 'origin/claude/dictionary-window-probe') {
+          curl -sSfL -o "$RUNNER_TEMP/SKK-JISYO.L" https://raw.githubusercontent.com/skk-dev/dict/master/SKK-JISYO.L
+          iconv -c -f EUC-JISX0213 -t UTF-8 "$RUNNER_TEMP/SKK-JISYO.L" > "$RUNNER_TEMP/skk.utf8"
+          wc -l "$RUNNER_TEMP/skk.utf8"
+      - name: Measure main, ranked before and ranked after
+        run: |
+          $env:SKK_UTF8 = Join-Path $env:RUNNER_TEMP 'skk.utf8'
+          foreach ($ref in 'origin/main', '9586ad8', 'd6e5b0e') {
             $dir = Join-Path $env:RUNNER_TEMP ($ref -replace '[/]', '-')
             git worktree add --detach $dir $ref
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
