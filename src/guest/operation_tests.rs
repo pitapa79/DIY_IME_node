@@ -23,13 +23,70 @@ enum Derived {
     },
     Execute {
         config: Value,
-        inputs: BTreeMap<String, WireValue>,
+        inputs: BTreeMap<String, OldWire>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<InputMode>,
         #[serde(default)]
         resources: BTreeMap<String, Vec<u8>>,
     },
 }
+
+/// 従来の入力値と Packet の派生実装。
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase", deny_unknown_fields)]
+enum OldWire {
+    Data { packet: OldPacket },
+    NoOutput {},
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OldPacket {
+    version: u32,
+    root: OldCandidate,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+enum OldCandidate {
+    Text {
+        text: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "non_null"
+        )]
+        meta: Option<crate::TextMeta>,
+    },
+    Sequence {
+        items: Vec<OldCandidate>,
+    },
+    Choice {
+        options: Vec<OldOption>,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OldOption {
+    value: OldCandidate,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null"
+    )]
+    score: Option<f64>,
+}
+
+fn non_null<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    match Option::<T>::deserialize(deserializer)? {
+        Some(value) => Ok(Some(value)),
+        None => Err(serde::de::Error::custom("explicit null")),
+    }
+}
+
 fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
     Value::deserialize(deserializer)
 }
@@ -84,6 +141,22 @@ fn hand_written_reader_accepts_exactly_what_the_derived_reader_accepts() {
                 "{\"in\":{\"state\":\"data\"}}",
                 "[]",
                 "null",
+                "{\"in\":{\"state\":1}}",
+                "{\"in\":{\"state\":2}}",
+                "{\"in\":{\"state\":-1}}",
+                "{\"in\":{\"state\":0,\"packet\":{\"version\":1,\"root\":{\"type\":0,\"text\":\"か\"}}}}",
+                "{\"in\":{\"state\":\"noOutput\",\"packet\":{\"version\":1,\"root\":{\"type\":\"text\",\"text\":\"か\"}}}}",
+                "{\"in\":{\"state\":\"data\",\"state\":\"data\",\"packet\":{\"version\":1,\"root\":{\"type\":\"text\",\"text\":\"か\"}}}}",
+                "{\"in\":[\"data\",[1,[\"text\",\"か\"]]],\"x\":[\"noOutput\"]}",
+                "{\"in\":[\"noOutput\",1]}",
+                "{\"in\":[\"data\"]}",
+                "{\"in\":[1]}",
+                "{\"in\":{\"state\":\"data\",\"packet\":{\"version\":1,\"root\":[2,[[{\"type\":1,\"items\":[]},3]]]}}}",
+                "{\"in\":{\"state\":\"data\",\"packet\":{\"version\":1,\"root\":{\"type\":\"text\",\"text\":\"か\",\"meta\":null}}}}",
+                "{\"in\":{\"state\":\"data\",\"packet\":{\"root\":{\"type\":\"text\",\"text\":\"か\"},\"version\":1,\"x\":0}}}",
+                "{\"in\":{\"state\":\"data\",\"packet\":{\"version\":-1,\"root\":{\"type\":\"text\",\"text\":\"か\"}}}}",
+                "{\"in\":{\"state\":\"data\",\"packet\":[1]}}",
+                "{\"in\":{\"state\":\"data\",\"packet\":[1,{\"type\":\"choice\",\"options\":[{\"value\":{\"type\":\"text\",\"text\":\"a\"},\"score\":1.5}]},2]}}",
             ],
         ),
         (
