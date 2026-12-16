@@ -181,32 +181,72 @@ fn scan_tsv<'a>(
 
 /// 全行の検査に成功した場合だけ、読み→候補（行順）の不変マップを作る。
 /// 完全一致と前方一致で検証と収集を共有し、呼出元のバイト列から独立した所有データにする。
+///
+/// 行を借用のまま集めて読みで安定ソートし、読みごとにまとめてから所有データにする。
+/// 行ごとに地図へ挿入するより速い。誤りは行ごとに検査した場合と同じく、
+/// 最も前の行の誤り（行の形式、同じ読み・表記の重複、読みあたりの候補数上限）を返す。
 pub(crate) fn collect_entries(bytes: &[u8]) -> Result<BTreeMap<String, Vec<Entry>>, CoreError> {
-    let mut entries: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
-    scan_tsv(bytes, |reading, surface, score, line_number| {
-        let candidates = entries.entry(reading.to_owned()).or_default();
-        if let Some(first) = candidates.iter().find(|entry| entry.surface == surface) {
-            return Err(format_error(
-                line_number,
-                "reading/surface",
-                &format!("duplicate pair, first occurrence at line {}", first.line),
-            ));
-        }
-        if candidates.len() == MAX_CANDIDATES {
-            return Err(limit_error(
-                line_number,
-                "candidates per reading",
-                MAX_CANDIDATES,
-            ));
-        }
-        candidates.push(Entry {
-            surface: surface.into(),
-            score,
-            line: line_number,
-        });
+    let mut rows: Vec<(&str, &str, f64, usize)> = Vec::new();
+    // 行の形式の誤りは、それより前の行にある重複・上限の誤りより後に報告する。
+    let scanned = scan_tsv(bytes, |reading, surface, score, line_number| {
+        rows.push((reading, surface, score, line_number));
         Ok(())
-    })?;
-    Ok(entries)
+    });
+    rows.sort_by(|left, right| left.0.cmp(right.0));
+    let mut first_error: Option<(usize, CoreError)> = None;
+    let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
+    for group in rows.chunk_by(|left, right| left.0 == right.0) {
+        // 同じ読みの行は行順のまま並ぶ。行順に見て最初の誤りだけがこの読みの誤り。
+        let error =
+            group
+                .iter()
+                .enumerate()
+                .find_map(|(position, &(_, surface, _, line_number))| {
+                    if let Some(first) = group[..position].iter().find(|row| row.1 == surface) {
+                        Some((
+                            line_number,
+                            format_error(
+                                line_number,
+                                "reading/surface",
+                                &format!("duplicate pair, first occurrence at line {}", first.3),
+                            ),
+                        ))
+                    } else if position == MAX_CANDIDATES {
+                        Some((
+                            line_number,
+                            limit_error(line_number, "candidates per reading", MAX_CANDIDATES),
+                        ))
+                    } else {
+                        None
+                    }
+                });
+        if let Some((line_number, error)) = error {
+            if first_error
+                .as_ref()
+                .is_none_or(|(first_line, _)| line_number < *first_line)
+            {
+                first_error = Some((line_number, error));
+            }
+        } else if first_error.is_none() {
+            groups.push((
+                group[0].0.to_owned(),
+                group
+                    .iter()
+                    .map(|&(_, surface, score, line)| Entry {
+                        surface: surface.into(),
+                        score,
+                        line,
+                    })
+                    .collect(),
+            ));
+        }
+    }
+    if let Some((_, error)) = first_error {
+        return Err(error);
+    }
+    scanned?;
+    // 読みの昇順に並んでいるため、地図は一括で組み立てられる。
+    Ok(groups.into_iter().collect())
 }
 
 impl ExactDictionary {
@@ -354,3 +394,6 @@ impl crate::node::PreparedNode for PreparedDictionary {
 
 #[cfg(feature = "dictionary-artifact")]
 pub mod artifact;
+
+#[cfg(test)]
+mod collect_tests;
