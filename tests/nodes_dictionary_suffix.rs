@@ -246,3 +246,53 @@ fn pure_api_agrees_with_the_prepared_node() {
         OutputValue::NoOutput
     );
 }
+
+/// 小さな文字集合の辞書で、全読みを走査した期待順序と一致する。
+#[test]
+fn indexed_lookup_matches_a_full_scan_reference() {
+    let alphabet = ['あ', 'い', 'う', 'か', 'ア', 'a', '漢'];
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = |bound: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state as usize % bound
+    };
+    let mut tsv = String::from("reading\tsurface\tweight\n");
+    let mut rows: std::collections::BTreeMap<String, Vec<(String, f64)>> = Default::default();
+    for line in 0..600 {
+        let reading: String = (0..1 + next(5))
+            .map(|_| alphabet[next(alphabet.len())])
+            .collect();
+        let surface = format!("候補{line}");
+        tsv.push_str(&format!("{reading}\t{surface}\t{line}\n"));
+        rows.entry(reading)
+            .or_default()
+            .push((surface, line as f64));
+    }
+    let dictionary = SuffixDictionary::from_tsv_bytes(tsv.as_bytes()).unwrap();
+    for query in 0..400 {
+        let input: String = (0..1 + next(4))
+            .map(|_| alphabet[next(alphabet.len())])
+            .collect();
+        let limit = [1, 7, 64, MAX_LIMIT][query % 4];
+        let expected: Vec<ChoiceOption> = rows
+            .iter()
+            .filter(|(reading, _)| reading.ends_with(input.as_str()))
+            .flat_map(|(_, entries)| entries)
+            .take(limit)
+            .map(|(surface, score)| ChoiceOption {
+                value: Candidate::Text {
+                    text: surface.clone(),
+                    meta: None,
+                },
+                score: Some(*score),
+            })
+            .collect();
+        assert_eq!(
+            dictionary.lookup_packet(&text(&input), limit).unwrap(),
+            Packet::new(Candidate::Choice { options: expected }),
+            "input {input} limit {limit}"
+        );
+    }
+}

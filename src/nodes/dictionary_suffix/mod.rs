@@ -22,15 +22,23 @@ pub const DEFAULT_LIMIT: usize = 64;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SuffixDictionary {
-    entries: BTreeMap<String, Vec<Entry>>,
+    /// 読みの昇順。
+    readings: Vec<(String, Vec<Entry>)>,
+    /// コードポイントを逆順に並べた読み → `readings` の添字。
+    /// 接尾辞一致を逆順読みの前方一致として範囲で取り出す。
+    reversed: BTreeMap<String, usize>,
 }
 
 impl SuffixDictionary {
     /// text.dictionary-exactと同じ全件検証を通過した場合だけ辞書を返す。
     pub fn from_tsv_bytes(bytes: &[u8]) -> Result<Self, CoreError> {
-        Ok(Self {
-            entries: collect_entries(bytes)?,
-        })
+        let readings: Vec<(String, Vec<Entry>)> = collect_entries(bytes)?.into_iter().collect();
+        let reversed = readings
+            .iter()
+            .enumerate()
+            .map(|(index, (reading, _))| (reading.chars().rev().collect(), index))
+            .collect();
+        Ok(Self { readings, reversed })
     }
 
     /// 入力を接尾辞として読みを検索する。順序は読みの昇順→同一読み内は元の行順。
@@ -59,25 +67,31 @@ impl SuffixDictionary {
         }
         let mut options: Vec<ChoiceOption> = Vec::new();
         if !text.is_empty() {
-            // 読みの昇順→同一読み内は元の行順。接尾辞一致は範囲で絞れないため
-            // 全件走査する（辞書は検証時点で件数上限を持つ）。
-            'readings: for (reading, entries) in &self.entries {
-                if !reading.ends_with(text.as_str()) {
-                    continue;
-                }
-                for entry in entries {
-                    if options.len() == limit {
-                        break 'readings;
-                    }
-                    options.push(ChoiceOption {
-                        value: Candidate::Text {
-                            text: entry.surface.clone(),
-                            meta: None,
-                        },
-                        score: Some(entry.score),
-                    });
-                }
-            }
+            // 読みの昇順→同一読み内は元の行順。逆順読みの前方一致で一致する読みを
+            // 取り出し、添字（読みの昇順）に並べ直してから候補を並べる。
+            let key: String = text.chars().rev().collect();
+            let mut matched: Vec<usize> = self
+                .reversed
+                .range::<str, _>((
+                    std::ops::Bound::Included(key.as_str()),
+                    std::ops::Bound::Unbounded,
+                ))
+                .take_while(|(reversed, _)| reversed.starts_with(key.as_str()))
+                .map(|(_, &index)| index)
+                .collect();
+            matched.sort_unstable();
+            options = matched
+                .iter()
+                .flat_map(|&index| &self.readings[index].1)
+                .take(limit)
+                .map(|entry| ChoiceOption {
+                    value: Candidate::Text {
+                        text: entry.surface.clone(),
+                        meta: None,
+                    },
+                    score: Some(entry.score),
+                })
+                .collect();
         }
         Ok(Packet::new(Candidate::Choice { options }))
     }
