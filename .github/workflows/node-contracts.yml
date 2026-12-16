@@ -45,15 +45,17 @@ jobs:
           git worktree add --detach "$env:RUNNER_TEMP/main" origin/main
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $variants = @(
-            @{ name = 'main-s'; dir = "$env:RUNNER_TEMP/main"; opt = 's' },
-            @{ name = 'main-3'; dir = "$env:RUNNER_TEMP/main"; opt = '3' },
-            @{ name = 'stack-s'; dir = (Get-Location).Path; opt = 's' },
-            @{ name = 'stack-3'; dir = (Get-Location).Path; opt = '3' })
+            @{ name = 'main-s'; dir = "$env:RUNNER_TEMP/main"; opt = 's'; cgu = '16' },
+            @{ name = 'main-3c1'; dir = "$env:RUNNER_TEMP/main"; opt = '3'; cgu = '1' },
+            @{ name = 'stack-s'; dir = (Get-Location).Path; opt = 's'; cgu = '16' },
+            @{ name = 'stack-3'; dir = (Get-Location).Path; opt = '3'; cgu = '16' },
+            @{ name = 'stack-3c1'; dir = (Get-Location).Path; opt = '3'; cgu = '1' })
           New-Item -ItemType Directory -Force wasm-variants | Out-Null
           foreach ($v in $variants) {
             Push-Location $v.dir
             rustup override set 1.90.0-x86_64-pc-windows-gnu
             $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = $v.opt
+            $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = $v.cgu
             $t = Join-Path $env:RUNNER_TEMP ("t-" + $v.name)
             cargo build --locked --release --lib --target wasm32-unknown-unknown --target-dir $t
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -66,7 +68,7 @@ jobs:
           $dll = (Resolve-Path 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api/lib/wasmtime.dll').Path
           $probe = (Resolve-Path 'target/release/examples/wasm_runtime_probe.exe').Path
           $cases = (node bench/opt-gen.mjs requests) -split ' '
-          $variants = 'main-s', 'main-3', 'stack-s', 'stack-3'
+          $variants = 'main-s', 'main-3c1', 'stack-s', 'stack-3', 'stack-3c1'
           function Time-Run($wasm, $file) {
             $best = [double]::MaxValue
             foreach ($i in 1..3) {
