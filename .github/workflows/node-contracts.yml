@@ -1,18 +1,13 @@
 name: Node contracts
+# Scratch branch only: measures the dictionary read window on Windows pipes (#156). Never merged.
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: nodes-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  windows-nodes:
+  window-bench:
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 40
     defaults:
       run:
         shell: pwsh
@@ -22,106 +17,31 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install project Rust
         run: |
-          rustup toolchain install 1.90.0-x86_64-pc-windows-gnu --profile minimal --component rustfmt --component clippy
+          rustup toolchain install 1.90.0-x86_64-pc-windows-gnu --profile minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup override set 1.90.0-x86_64-pc-windows-gnu
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $compiler = rustup which rustc
           $toolchain = Split-Path (Split-Path $compiler)
           $linker = Join-Path $toolchain 'lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained/x86_64-w64-mingw32-gcc.exe'
-          if (-not (Test-Path -LiteralPath $linker)) { throw 'Project GNU linker unavailable' }
           "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=$linker" >> $env:GITHUB_ENV
-      - name: Verify imported source and SDK
+      - name: Measure 4 KiB (main) and 16 KiB (#156) windows
         run: |
-          ./scripts/check-migration.ps1
-          ./scripts/check-resource-sdk.ps1
-      - name: All Node and SDK contracts
-        run: |
-          cargo test --locked --workspace --all-targets
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --workspace --doc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo fmt --all -- --check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy --locked --workspace --all-targets -- -D warnings
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --workspace --all-targets --all-features
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-          exit $LASTEXITCODE
-      - name: Install Wasm target
-        run: rustup target add wasm32-unknown-unknown --toolchain 1.90.0-x86_64-pc-windows-gnu
-      - name: Real Wasm ABI and rejection probes
-        run: ./scripts/check-wasm-runtime.ps1
-      - name: Build separate dictionary companion modules
-        run: ./scripts/build-dictionary-artifact.ps1
-      - name: Dictionary companions in the real public Native broker
-        run: ./scripts/check-dictionary-artifact.ps1
-      - name: Real Wasm in AppContainer and Job
-        run: ./scripts/check-wasm-runtime.ps1 -Isolated
-      - name: Build and verify official Node packages
-        run: ./scripts/build-official-packages.ps1 -SourceCommit $env:GITHUB_SHA -Output target/official-nodes -Isolated
-      - name: Preserve verified official distribution
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, verified upstream tag
-        with:
-          name: official-nodes-${{ github.sha }}
-          path: |
-            target/official-nodes/
-            target/official-nodes.build-receipt.json
-          if-no-files-found: error
-          retention-days: 30
-          compression-level: 9
-      - name: Check out the pinned bundled Wasm baseline
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: 0f3d6fd9c4afa4876f7c2b3e1afd4ea64b820059
-          path: target/bundled-baseline-source
-          persist-credentials: false
-      - name: Build and verify approved optional Node packages
-        run: ./scripts/build-optional-packages.ps1 -SourceCommit $env:GITHUB_SHA -BaselineRoot target/bundled-baseline-source -Output target/optional-nodes -Isolated
-      - name: Preserve verified optional distribution for Main integration
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, verified upstream tag
-        with:
-          name: optional-nodes-${{ github.sha }}
-          path: target/optional-nodes/
-          if-no-files-found: error
-          retention-days: 30
-          compression-level: 9
-      - name: Preserve verified dictionary companions for integration
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, verified upstream tag
-        with:
-          name: dictionary-companions-${{ github.sha }}
-          path: |
-            target/dictionary-artifact/producer.wasm
-            target/dictionary-artifact/consumer.wasm
-            target/dictionary-artifact/build-receipt.json
-            target/dictionary-integration/probe-source.json
-            target/dictionary-integration/summary.json
-          if-no-files-found: error
-          retention-days: 30
-      - name: Release ledger unit tests
-        run: node --test scripts/build-node-releases.test.mjs
-      - name: Build and verify independent Node releases
-        run: |
-          $probe = Join-Path $env:GITHUB_WORKSPACE 'target/official-build/debug/examples/wasm_runtime_probe.exe'
-          $isolation = Join-Path $env:GITHUB_WORKSPACE 'target/official-build/debug/examples/appcontainer_worker_probe.exe'
-          $dll = Join-Path $env:GITHUB_WORKSPACE 'target/tools/wasmtime50/wasmtime-v50.0.1-x86_64-windows-c-api/lib/wasmtime.dll'
-          node scripts/build-node-releases.mjs --commit $env:GITHUB_SHA --output target/node-releases --runtime-dll $dll --probe $probe --isolation-probe $isolation --isolation-test
-          exit $LASTEXITCODE
-      - name: Preserve independent Node releases for Main integration
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, verified upstream tag
-        with:
-          name: node-releases-${{ github.sha }}
-          path: |
-            target/node-releases/
-            target/node-releases.build-receipt.json
-          if-no-files-found: error
-          retention-days: 30
-          compression-level: 9
-      - name: Source provenance
-        if: always()
-        run: |
-          "Source: $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
-          Get-FileHash Cargo.lock,migration-provenance.json -Algorithm SHA256 | Format-Table | Out-String >> $env:GITHUB_STEP_SUMMARY
+          foreach ($ref in 'origin/main', 'origin/claude/dictionary-window-16k') {
+            $dir = Join-Path $env:RUNNER_TEMP ($ref -replace '[/]', '-')
+            git worktree add --detach $dir $ref
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Copy-Item bench/read_bench.rs (Join-Path $dir 'src/nodes/dictionary_exact/artifact/read_bench.rs')
+            Add-Content (Join-Path $dir 'src/nodes/dictionary_exact/artifact.rs') "`n#[cfg(test)]`nmod read_bench;"
+            Push-Location $dir
+            rustup override set 1.90.0-x86_64-pc-windows-gnu
+            foreach ($run in 1..3) {
+              Write-Host "===== $ref run $run"
+              cargo test --release --locked --lib read_bench -- --ignored --nocapture --test-threads=1
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            Pop-Location
+          }
