@@ -68,12 +68,14 @@ fn number_end(chars: &[char], start: usize) -> usize {
 fn unit_at(chars: &[char], position: usize) -> Option<usize> {
     let mut best: Option<usize> = None;
     for unit in UNITS {
-        let unit_chars: Vec<char> = unit.chars().collect();
-        let len = unit_chars.len();
-        if chars.len() < position + len {
-            continue;
-        }
-        if chars[position..position + len] != unit_chars[..] {
+        // 単位を1文字ずつ照合し、照合した文字数を単位の長さとする。
+        let mut len = 0;
+        let matched = unit.chars().all(|expected| {
+            let same = chars.get(position + len) == Some(&expected);
+            len += 1;
+            same
+        });
+        if !matched {
             continue;
         }
         if unit.chars().next().is_some_and(|c| c.is_ascii())
@@ -179,5 +181,72 @@ impl Node for TextNumberUnitExtract {
             None => return Err(CoreError::new("missing-input", "required input: in")),
         };
         Ok([("out".into(), output)].into())
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    /// 単位ごとに文字の配列を作って比べる以前の実装。
+    fn reference_unit_at(chars: &[char], position: usize) -> Option<usize> {
+        let mut best: Option<usize> = None;
+        for unit in UNITS {
+            let unit_chars: Vec<char> = unit.chars().collect();
+            let len = unit_chars.len();
+            if chars.len() < position + len {
+                continue;
+            }
+            if chars[position..position + len] != unit_chars[..] {
+                continue;
+            }
+            if unit.chars().next().is_some_and(|c| c.is_ascii())
+                && chars
+                    .get(position + len)
+                    .is_some_and(|c| c.is_ascii_alphanumeric())
+            {
+                continue;
+            }
+            if best.is_none_or(|best_len| len > best_len) {
+                best = Some(len);
+            }
+        }
+        best
+    }
+
+    #[test]
+    fn matching_without_allocation_matches_the_previous_implementation() {
+        let mut alphabet: Vec<char> = UNITS.iter().flat_map(|unit| unit.chars()).collect();
+        alphabet.extend(['1', 'x', ' ', 'あ']);
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as usize % bound
+        };
+        for _ in 0..3_000 {
+            let length = next(12);
+            let chars: Vec<char> = (0..length)
+                .map(|_| alphabet[next(alphabet.len())])
+                .collect();
+            for position in 0..=chars.len() + 1 {
+                assert_eq!(
+                    unit_at(&chars, position),
+                    reference_unit_at(&chars, position),
+                    "{chars:?} {position}"
+                );
+            }
+        }
+        for unit in UNITS {
+            for suffix in ["", "a", "1", " ", "/"] {
+                let chars: Vec<char> = format!("{unit}{suffix}").chars().collect();
+                assert_eq!(
+                    unit_at(&chars, 0),
+                    reference_unit_at(&chars, 0),
+                    "{unit}{suffix}"
+                );
+            }
+        }
     }
 }
