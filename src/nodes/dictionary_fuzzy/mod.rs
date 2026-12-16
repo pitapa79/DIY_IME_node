@@ -24,14 +24,31 @@ pub const DEFAULT_MAX_DISTANCE: usize = 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FuzzyDictionary {
-    entries: BTreeMap<String, Vec<Entry>>,
+    /// 読みの昇順。読みはコードポイント列で持ち、検索ごとに分解しない。
+    readings: Vec<(Vec<char>, Vec<Entry>)>,
+    /// 読みごとの文字集合の要約（`char_mask`）。
+    masks: Vec<u64>,
+    /// 読みのコードポイント数 → `readings` の添字（昇順）。
+    /// 長さの差がmax_distanceを超える読みは距離を計算せずに除く。
+    by_length: BTreeMap<usize, Vec<usize>>,
 }
 
 impl FuzzyDictionary {
     /// text.dictionary-exactと同じ全件検証を通過した場合だけ辞書を返す。
     pub fn from_tsv_bytes(bytes: &[u8]) -> Result<Self, CoreError> {
+        let readings: Vec<(Vec<char>, Vec<Entry>)> = collect_entries(bytes)?
+            .into_iter()
+            .map(|(reading, entries)| (reading.chars().collect(), entries))
+            .collect();
+        let masks = readings.iter().map(|(chars, _)| char_mask(chars)).collect();
+        let mut by_length: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (index, (chars, _)) in readings.iter().enumerate() {
+            by_length.entry(chars.len()).or_default().push(index);
+        }
         Ok(Self {
-            entries: collect_entries(bytes)?,
+            readings,
+            masks,
+            by_length,
         })
     }
 
@@ -71,31 +88,41 @@ impl FuzzyDictionary {
         let mut options: Vec<ChoiceOption> = Vec::new();
         if !text.is_empty() {
             let input: Vec<char> = text.chars().collect();
-            let mut matched: Vec<(usize, ChoiceOption)> = Vec::new();
-            // 読みの昇順→同一読み内は元の行順で集め、距離で安定ソートする。
-            for (reading, entries) in &self.entries {
-                let reading_chars: Vec<char> = reading.chars().collect();
-                let Some(distance) = levenshtein(&input, &reading_chars, max_distance) else {
-                    continue;
-                };
-                for entry in entries {
-                    matched.push((
-                        distance,
-                        ChoiceOption {
-                            value: Candidate::Text {
-                                text: entry.surface.clone(),
-                                meta: None,
-                            },
-                            score: Some(entry.score),
-                        },
-                    ));
+            // 距離の昇順→読みの昇順（添字の昇順）→同一読み内は元の行順。
+            let lengths = input.len().saturating_sub(max_distance)..=input.len() + max_distance;
+            let input_mask = char_mask(&input);
+            let mut matched: Vec<(usize, usize)> = Vec::new();
+            let mut rows = (Vec::new(), Vec::new());
+            for indexes in self.by_length.range(lengths).map(|(_, indexes)| indexes) {
+                for &index in indexes {
+                    // 片方にだけ現れる文字（の要約ビット）の数は距離の下限になる。
+                    let mask = self.masks[index];
+                    if (input_mask & !mask)
+                        .count_ones()
+                        .max((mask & !input_mask).count_ones()) as usize
+                        > max_distance
+                    {
+                        continue;
+                    }
+                    if let Some(distance) =
+                        levenshtein(&input, &self.readings[index].0, max_distance, &mut rows)
+                    {
+                        matched.push((distance, index));
+                    }
                 }
             }
-            matched.sort_by_key(|(distance, _)| *distance);
+            matched.sort_unstable();
             options = matched
-                .into_iter()
-                .map(|(_, option)| option)
+                .iter()
+                .flat_map(|&(_, index)| &self.readings[index].1)
                 .take(limit)
+                .map(|entry| ChoiceOption {
+                    value: Candidate::Text {
+                        text: entry.surface.clone(),
+                        meta: None,
+                    },
+                    score: Some(entry.score),
+                })
                 .collect();
         }
         Ok(Packet::new(Candidate::Choice { options }))
@@ -117,17 +144,34 @@ impl FuzzyDictionary {
     }
 }
 
+/// 文字の集合を64ビットに要約する。片方の要約にだけ立つビットの文字は
+/// もう片方に含まれないため、その数は編集距離の下限になる。
+fn char_mask(chars: &[char]) -> u64 {
+    chars.iter().fold(0, |mask, &c| {
+        mask | 1 << ((c as u32).wrapping_mul(0x9E37_79B1) >> 26)
+    })
+}
+
 /// コードポイント単位のLevenshtein距離。`max` を超える場合は None。
 /// 長さ差による打ち切りと、帯状DP＋行最小値による早期終了で絞る。
-fn levenshtein(a: &[char], b: &[char], max: usize) -> Option<usize> {
+/// `rows` は呼び出し間で使い回す作業領域で、値は毎回初期化する。
+fn levenshtein(
+    a: &[char],
+    b: &[char],
+    max: usize,
+    rows: &mut (Vec<usize>, Vec<usize>),
+) -> Option<usize> {
     if a.len().abs_diff(b.len()) > max {
         return None;
     }
     let inf = max + 1;
     let n = a.len();
     let m = b.len();
-    let mut prev: Vec<usize> = (0..=n).map(|i| if i <= max { i } else { inf }).collect();
-    let mut cur = vec![inf; n + 1];
+    let (prev, cur) = rows;
+    prev.clear();
+    prev.extend((0..=n).map(|i| if i <= max { i } else { inf }));
+    cur.clear();
+    cur.resize(n + 1, inf);
     for j in 1..=m {
         let lo = j.saturating_sub(max);
         let hi = (j + max).min(n);
@@ -146,7 +190,7 @@ fn levenshtein(a: &[char], b: &[char], max: usize) -> Option<usize> {
                 cur[i] = inf;
             }
         }
-        std::mem::swap(&mut prev, &mut cur);
+        std::mem::swap(prev, cur);
         if prev[lo..=hi].iter().all(|&value| value > max) {
             return None;
         }
