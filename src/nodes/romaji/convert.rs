@@ -149,47 +149,82 @@ fn check_key(from: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// 既定表と overrides を合成した変換表。
+/// 変換規則の集合。既定表と、呼出ごとの overrides のそれぞれに使う。
+#[derive(Default)]
 struct Table {
     rules: HashMap<String, String>,
     /// 全キーの真の接頭辞（長さ1以上）。
     prefixes: HashSet<String>,
     /// キーの先頭文字（促音化の対象判定用）。
     initials: HashSet<char>,
+    /// 最長キーの文字数。これより長い一致は試さない。
+    max_key_chars: usize,
 }
 
 impl Table {
-    fn build(config: &Config) -> Self {
-        let mut rules: HashMap<String, String> = DEFAULT_TABLE
-            .lines()
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .filter_map(|line| line.split_once('\t'))
-            .map(|(from, to)| (from.to_string(), to.to_string()))
-            .collect();
-        for entry in &config.overrides {
-            rules.insert(entry.from.clone(), entry.to.clone());
+    /// 規則を追加する。同じキーは後から追加したものが勝つ。
+    fn insert(&mut self, from: &str, to: &str) {
+        let mut chars = from.char_indices();
+        if let Some((_, first)) = chars.next() {
+            self.initials.insert(first);
         }
-        let mut prefixes = HashSet::new();
-        let mut initials = HashSet::new();
-        for key in rules.keys() {
-            let chars: Vec<char> = key.chars().collect();
-            initials.insert(chars[0]);
-            for end in 1..chars.len() {
-                prefixes.insert(chars[..end].iter().collect());
-            }
+        for (end, _) in chars {
+            self.prefixes.insert(from[..end].to_string());
         }
-        Self {
-            rules,
-            prefixes,
-            initials,
+        self.max_key_chars = self.max_key_chars.max(from.chars().count());
+        self.rules.insert(from.to_string(), to.to_string());
+    }
+
+    fn from_overrides(overrides: &[Override]) -> Self {
+        let mut table = Self::default();
+        for entry in overrides {
+            table.insert(&entry.from, &entry.to);
         }
+        table
     }
 }
 
 /// 同梱TSVだけから作る不変・有界の表。呼出やインスタンスごとの設定は保持しない。
 fn default_table() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
-    TABLE.get_or_init(|| Table::build(&Config::default()))
+    TABLE.get_or_init(|| {
+        let mut table = Table::default();
+        DEFAULT_TABLE
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .filter_map(|line| line.split_once('\t'))
+            .for_each(|(from, to)| table.insert(from, to));
+        table
+    })
+}
+
+/// 既定表に overrides を重ねた参照。overrides の同じキーが既定の規則を置換し、
+/// 接頭辞・先頭文字は両方の和になる。既定表は複製も変更もしない。
+struct Rules<'a> {
+    custom: Option<&'a Table>,
+    default: &'static Table,
+}
+
+impl Rules<'_> {
+    fn get(&self, key: &str) -> Option<&str> {
+        self.custom
+            .and_then(|table| table.rules.get(key))
+            .or_else(|| self.default.rules.get(key))
+            .map(String::as_str)
+    }
+
+    fn is_prefix(&self, key: &str) -> bool {
+        self.default.prefixes.contains(key) || self.custom.is_some_and(|t| t.prefixes.contains(key))
+    }
+
+    fn is_initial(&self, c: char) -> bool {
+        self.default.initials.contains(&c) || self.custom.is_some_and(|t| t.initials.contains(&c))
+    }
+
+    fn max_key_chars(&self) -> usize {
+        let custom = self.custom.map_or(0, |table| table.max_key_chars);
+        self.default.max_key_chars.max(custom)
+    }
 }
 
 /// 変換結果。`pending` は入力途中の末尾（原文の大小を保持）。
@@ -199,8 +234,23 @@ pub struct Converted {
     pub pending: String,
 }
 
-fn lower(chars: &[char]) -> String {
-    chars.iter().map(|c| c.to_ascii_lowercase()).collect()
+fn is_romaji_char(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '\''
+}
+
+/// 先頭から続くASCII英字・アポストロフィ（最大 MAX_KEY_CHARS 文字）を小文字にして
+/// `buf` へ書き、その文字列を返す。表の照合ごとに String を確保しないための補助。
+fn key_run<'b>(chars: &[char], buf: &'b mut [u8; MAX_KEY_CHARS]) -> &'b str {
+    let mut len = 0;
+    for &c in chars.iter().take(MAX_KEY_CHARS) {
+        if !is_romaji_char(c) {
+            break;
+        }
+        buf[len] = c.to_ascii_lowercase() as u8;
+        len += 1;
+    }
+    // ASCIIだけを書いたので常にUTF-8として正しい。
+    std::str::from_utf8(&buf[..len]).unwrap_or_default()
 }
 
 fn is_vowel_or_y(c: char) -> bool {
@@ -211,29 +261,28 @@ fn is_vowel_or_y(c: char) -> bool {
 pub fn convert(input: &str, mode: Mode, config: &Config) -> Result<Converted, CoreError> {
     config.validate()?;
     // 任意設定の表は共有しない。unknownは各呼出で評価し、既定表の構成へ含めない。
-    let custom_table = (!config.overrides.is_empty()).then(|| Table::build(config));
-    let table = custom_table.as_ref().unwrap_or_else(|| default_table());
+    let custom_table =
+        (!config.overrides.is_empty()).then(|| Table::from_overrides(&config.overrides));
+    let table = Rules {
+        custom: custom_table.as_ref(),
+        default: default_table(),
+    };
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::new();
+    let mut buf = [0; MAX_KEY_CHARS];
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        if !(c.is_ascii_alphabetic() || c == '\'') {
+        if !is_romaji_char(c) {
             out.push(c);
             i += 1;
             continue;
         }
         // 1. 最長一致。
-        let longest = (1..=MAX_KEY_CHARS.min(chars.len() - i))
+        let key = key_run(&chars[i..], &mut buf);
+        let longest = (1..=key.len().min(table.max_key_chars()))
             .rev()
-            .find_map(|len| {
-                let slice = &chars[i..i + len];
-                slice
-                    .iter()
-                    .all(|c| c.is_ascii_alphabetic() || *c == '\'')
-                    .then(|| table.rules.get(&lower(slice)).map(|to| (len, to)))
-                    .flatten()
-            });
+            .find_map(|len| table.get(&key[..len]).map(|to| (len, to)));
         if let Some((len, to)) = longest {
             out.push_str(to);
             i += len;
@@ -278,7 +327,7 @@ pub fn convert(input: &str, mode: Mode, config: &Config) -> Result<Converted, Co
         let lc = c.to_ascii_lowercase();
         if c.is_ascii_alphabetic()
             && !matches!(lc, 'a' | 'i' | 'u' | 'e' | 'o' | 'n' | 'x' | 'l')
-            && table.initials.contains(&lc)
+            && table.is_initial(lc)
             && chars
                 .get(i + 1)
                 .is_some_and(|next| next.eq_ignore_ascii_case(&c))
@@ -289,9 +338,10 @@ pub fn convert(input: &str, mode: Mode, config: &Config) -> Result<Converted, Co
         }
         // 4. 未完の接頭辞。末尾全体が規則の接頭辞なら保持またはfinalizeの方針で扱う。
         let tail = &chars[i..];
-        let tail_is_prefix = tail.len() < MAX_KEY_CHARS
-            && tail.iter().all(|c| c.is_ascii_alphabetic() || *c == '\'')
-            && table.prefixes.contains(&lower(tail));
+        let tail_is_prefix = tail.len() < MAX_KEY_CHARS && {
+            let key = key_run(tail, &mut buf);
+            key.len() == tail.len() && table.is_prefix(key)
+        };
         if tail_is_prefix {
             match (mode, config.unknown) {
                 (Mode::Compose, _) => {
@@ -332,4 +382,76 @@ pub fn convert(input: &str, mode: Mode, config: &Config) -> Result<Converted, Co
         text: out,
         pending: String::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// overrides を重ねた参照が、既定TSVと overrides を1つの表へ合成した場合と同じ規則・接頭辞・先頭文字になる。
+    #[test]
+    fn layered_rules_match_a_merged_table() {
+        let config = Config::from_value(&serde_json::json!({
+            "overrides": [
+                {"from": "ka", "to": "ヵ"},
+                {"from": "kya", "to": "キャ"},
+                {"from": "qa", "to": "くぁ"},
+                {"from": "q'", "to": "🦀"},
+                {"from": "a'a'a'a'", "to": "あ"}
+            ],
+            "unknown": "preserve"
+        }))
+        .unwrap();
+        // 以前の実装と同じ手順で、既定TSVを読み直して overrides を上書きした1つの表を作る。
+        let mut merged_rules: HashMap<String, String> = DEFAULT_TABLE
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(from, to)| (from.to_string(), to.to_string()))
+            .collect();
+        for entry in &config.overrides {
+            merged_rules.insert(entry.from.clone(), entry.to.clone());
+        }
+        let mut merged_prefixes = HashSet::new();
+        let mut merged_initials = HashSet::new();
+        for key in merged_rules.keys() {
+            let chars: Vec<char> = key.chars().collect();
+            merged_initials.insert(chars[0]);
+            for end in 1..chars.len() {
+                merged_prefixes.insert(chars[..end].iter().collect::<String>());
+            }
+        }
+
+        let custom = Table::from_overrides(&config.overrides);
+        let rules = Rules {
+            custom: Some(&custom),
+            default: default_table(),
+        };
+        for (key, to) in &merged_rules {
+            assert_eq!(rules.get(key), Some(to.as_str()), "{key}");
+        }
+        let keys: HashSet<&String> = default_table()
+            .rules
+            .keys()
+            .chain(custom.rules.keys())
+            .collect();
+        assert_eq!(keys, merged_rules.keys().collect());
+        let prefixes: HashSet<String> = default_table()
+            .prefixes
+            .union(&custom.prefixes)
+            .cloned()
+            .collect();
+        assert_eq!(prefixes, merged_prefixes);
+        assert!(merged_prefixes.iter().all(|p| rules.is_prefix(p)));
+        assert!(!rules.is_prefix("kya") && !rules.is_prefix("x'"));
+        let initials: HashSet<char> = default_table()
+            .initials
+            .union(&custom.initials)
+            .copied()
+            .collect();
+        assert_eq!(initials, merged_initials);
+        let longest = merged_rules.keys().map(|key| key.chars().count()).max();
+        assert_eq!(Some(rules.max_key_chars()), longest);
+        assert_eq!(rules.max_key_chars(), MAX_KEY_CHARS);
+    }
 }
