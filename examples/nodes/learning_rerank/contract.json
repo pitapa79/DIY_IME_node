@@ -1,0 +1,845 @@
+{
+  "kind": "experimental.learning-rerank",
+  "version": 1,
+  "defaultConfig": {},
+  "cases": [
+    {
+      "id": "learned-moves-ahead",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "交渉"
+                  },
+                  "score": 90
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "高尚"
+                  },
+                  "score": 60
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "校章"
+                  },
+                  "score": 30
+                }
+              ]
+            }
+          }
+        },
+        "learned": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "校章"
+                  },
+                  "score": 1
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "data",
+        "packet": {
+          "version": 1,
+          "root": {
+            "type": "choice",
+            "options": [
+              {
+                "value": {
+                  "type": "text",
+                  "text": "校章"
+                },
+                "score": 91
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "交渉"
+                },
+                "score": 90
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "高尚"
+                },
+                "score": 60
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "more-commits-first-ties-keep-order",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "a"
+                  },
+                  "score": 3
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "b"
+                  },
+                  "score": 2
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "c"
+                  },
+                  "score": 1
+                }
+              ]
+            }
+          }
+        },
+        "learned": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "c"
+                  },
+                  "score": 2
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "b"
+                  },
+                  "score": 2
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "a"
+                  },
+                  "score": 1
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "data",
+        "packet": {
+          "version": 1,
+          "root": {
+            "type": "choice",
+            "options": [
+              {
+                "value": {
+                  "type": "text",
+                  "text": "b"
+                },
+                "score": 5
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "c"
+                },
+                "score": 5
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "a"
+                },
+                "score": 4
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "no-learning-input",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "降水"
+                  },
+                  "score": 90
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "香水"
+                  }
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "洪水"
+                  },
+                  "score": 90
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "data",
+        "packet": {
+          "version": 1,
+          "root": {
+            "type": "choice",
+            "options": [
+              {
+                "value": {
+                  "type": "text",
+                  "text": "降水"
+                },
+                "score": 90
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "香水"
+                }
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "洪水"
+                },
+                "score": 90
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "learning-no-output",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "降水"
+                  },
+                  "score": 90
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "洪水"
+                  },
+                  "score": 90
+                }
+              ]
+            }
+          }
+        },
+        "learned": {
+          "status": "no-output"
+        }
+      },
+      "expected": {
+        "status": "data",
+        "packet": {
+          "version": 1,
+          "root": {
+            "type": "choice",
+            "options": [
+              {
+                "value": {
+                  "type": "text",
+                  "text": "降水"
+                },
+                "score": 90
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "洪水"
+                },
+                "score": 90
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "empty-learning",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "降水"
+                  },
+                  "score": 90
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "洪水"
+                  },
+                  "score": 80
+                }
+              ]
+            }
+          }
+        },
+        "learned": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": []
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "data",
+        "packet": {
+          "version": 1,
+          "root": {
+            "type": "choice",
+            "options": [
+              {
+                "value": {
+                  "type": "text",
+                  "text": "降水"
+                },
+                "score": 90
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "洪水"
+                },
+                "score": 80
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "unknown-words-not-added",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "降水"
+                  },
+                  "score": 90
+                }
+              ]
+            }
+          }
+        },
+        "learned": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "香水"
+                  },
+                  "score": 9
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "data",
+        "packet": {
+          "version": 1,
+          "root": {
+            "type": "choice",
+            "options": [
+              {
+                "value": {
+                  "type": "text",
+                  "text": "降水"
+                },
+                "score": 90
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "duplicate-moved-once",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "香水"
+                  },
+                  "score": 10
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "降水"
+                  },
+                  "score": 90
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "香水"
+                  },
+                  "score": 30
+                }
+              ]
+            }
+          }
+        },
+        "learned": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "香水"
+                  },
+                  "score": 1
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "香水"
+                  },
+                  "score": 50
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "data",
+        "packet": {
+          "version": 1,
+          "root": {
+            "type": "choice",
+            "options": [
+              {
+                "value": {
+                  "type": "text",
+                  "text": "香水"
+                },
+                "score": 91
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "降水"
+                },
+                "score": 90
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "香水"
+                },
+                "score": 30
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "unscored-stays-unscored",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "a"
+                  }
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "b"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "learned": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "b"
+                  },
+                  "score": 1
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "data",
+        "packet": {
+          "version": 1,
+          "root": {
+            "type": "choice",
+            "options": [
+              {
+                "value": {
+                  "type": "text",
+                  "text": "b"
+                }
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "a"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "non-positive-counts-ignored",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "a"
+                  },
+                  "score": 2
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "b"
+                  },
+                  "score": 1
+                }
+              ]
+            }
+          }
+        },
+        "learned": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "b"
+                  },
+                  "score": 0
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "a"
+                  },
+                  "score": -1
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "data",
+        "packet": {
+          "version": 1,
+          "root": {
+            "type": "choice",
+            "options": [
+              {
+                "value": {
+                  "type": "text",
+                  "text": "a"
+                },
+                "score": 2
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "b"
+                },
+                "score": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "empty-candidates",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": []
+            }
+          }
+        },
+        "learned": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "a"
+                  },
+                  "score": 1
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "data",
+        "packet": {
+          "version": 1,
+          "root": {
+            "type": "choice",
+            "options": []
+          }
+        }
+      }
+    },
+    {
+      "id": "candidates-no-output",
+      "inputs": {
+        "candidates": {
+          "status": "no-output"
+        },
+        "learned": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "a"
+                  },
+                  "score": 1
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "no-output"
+      }
+    },
+    {
+      "id": "candidates-not-choice",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "text",
+              "text": "交渉"
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "error",
+        "code": "invalid-root"
+      }
+    },
+    {
+      "id": "learned-not-choice",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "a"
+                  },
+                  "score": 1
+                }
+              ]
+            }
+          }
+        },
+        "learned": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "text",
+              "text": "a"
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "error",
+        "code": "invalid-root"
+      }
+    },
+    {
+      "id": "unknown-config",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "a"
+                  },
+                  "score": 1
+                }
+              ]
+            }
+          }
+        }
+      },
+      "config": {
+        "boost": 1
+      },
+      "expected": {
+        "status": "error",
+        "code": "invalid-config"
+      }
+    }
+  ]
+}
