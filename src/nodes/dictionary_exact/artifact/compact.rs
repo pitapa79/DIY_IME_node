@@ -1,5 +1,5 @@
 //! Experimental immutable UTF-16LE reading index with candidates ordered by rank.
-use super::{ReadArtifact, invalid};
+use super::{ReadArtifact, WINDOW, Windowed, invalid};
 use crate::nodes::dictionary_exact::{ExactDictionary, MAX_CODE_POINTS};
 use crate::{Candidate, ChoiceOption, Packet, node::CoreError, node::OutputValue};
 use std::{cmp::Ordering, collections::BTreeMap, sync::Arc};
@@ -138,6 +138,43 @@ pub fn validate(source: &[u8]) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// The key and candidates of the record at `index`, validated.
+fn probe<R: ReadArtifact>(
+    reader: &mut Windowed<'_, R>,
+    layout: Layout,
+    index: usize,
+) -> Result<(Vec<u8>, Vec<u8>), CoreError> {
+    let offsets = reader.read_exact((HEADER + index * 4) as u64, 8)?;
+    if offsets.len() != 8 {
+        return Err(invalid());
+    }
+    let range = layout.record(&offsets, index)?;
+    let record = reader.read_exact(range.start as u64, range.len())?;
+    if record.len() != range.len() {
+        return Err(invalid());
+    }
+    let (key, payload) = split_field(&record).ok_or_else(invalid)?;
+    Ok((key.to_vec(), payload.to_vec()))
+}
+
+fn options(payload: &[u8]) -> Result<OutputValue, CoreError> {
+    let options = candidates(payload)
+        .enumerate()
+        .map(|(rank, candidate)| {
+            Ok(ChoiceOption {
+                value: Candidate::Text {
+                    text: field(candidate?)?.collect::<Result<String, _>>()?,
+                    meta: None,
+                },
+                score: Some((MAX_OPTIONS - rank) as f64),
+            })
+        })
+        .collect::<Result<Vec<_>, CoreError>>()?;
+    Ok(OutputValue::Data(Arc::new(Packet::new(
+        Candidate::Choice { options },
+    ))))
+}
+
 pub fn lookup(
     reader: &mut impl ReadArtifact,
     input: &OutputValue,
@@ -146,6 +183,11 @@ pub fn lookup(
         entries: BTreeMap::new(),
     }
     .lookup_output(input)?;
+    let reader = &mut Windowed::new(reader);
+    // The header and the first offsets usually arrive in this one read.
+    if (HEADER as u64..=MAX_BYTES as u64).contains(&reader.len()) {
+        reader.fetch(0, 0, (reader.len() as usize).min(WINDOW))?;
+    }
     let header = reader.read_exact(0, HEADER)?;
     let layout = Layout::parse(&header, reader.len())?;
     let OutputValue::Data(packet) = input else {
@@ -159,39 +201,66 @@ pub fn lookup(
     }
     let query = utf16(query);
     let (mut low, mut high) = (0, layout.count);
+    // Offsets that one window holds, one more than the records they bound.
+    const SPAN: usize = WINDOW / 4 - 1;
     while low < high {
-        let index = low + (high - low) / 2;
-        let offsets = reader.read_exact((HEADER + index * 4) as u64, 8)?;
-        if offsets.len() != 8 {
+        let centre = low + (high - low) / 2;
+        // Offsets around the probe, then as many of their records as fit one
+        // window. Offsets used only to choose a window are bounds-checked by
+        // `fetch` and validated by `record` when a record is used.
+        let first = centre
+            .saturating_sub(SPAN / 2)
+            .clamp(low, high.saturating_sub(SPAN).max(low));
+        let last = (first + SPAN).min(high);
+        reader.fetch(0, (HEADER + first * 4) as u64, (last - first + 1) * 4)?;
+        let offsets = reader.read_exact((HEADER + first * 4) as u64, (last - first + 1) * 4)?;
+        if offsets.len() != (last - first + 1) * 4 {
             return Err(invalid());
         }
-        let range = layout.record(&offsets, index)?;
-        let record = reader.read_exact(range.start as u64, range.len())?;
-        if record.len() != range.len() {
-            return Err(invalid());
+        let offset = |index: usize| word(&offsets[(index - first) * 4..][..4]);
+        let around = offset(centre);
+        let start = (first..centre)
+            .find(|index| around - offset(*index).min(around) <= WINDOW / 2)
+            .unwrap_or(centre);
+        let end = (start + 1..=last)
+            .take_while(|index| offset(*index).saturating_sub(offset(start)) <= WINDOW)
+            .last()
+            .unwrap_or(start + 1);
+        let (from, to) = (offset(start), offset(end));
+        if from < to && to <= layout.payload {
+            reader.fetch(1, (layout.records + from) as u64, to - from)?;
         }
-        let (key, payload) = split_field(&record).ok_or_else(invalid)?;
-        match key.cmp(&query) {
-            Ordering::Less => low = index + 1,
-            Ordering::Greater => high = index,
-            Ordering::Equal => {
-                let options = candidates(payload)
-                    .enumerate()
-                    .map(|(rank, candidate)| {
-                        Ok(ChoiceOption {
-                            value: Candidate::Text {
-                                text: field(candidate?)?.collect::<Result<String, _>>()?,
-                                meta: None,
-                            },
-                            score: Some((MAX_OPTIONS - rank) as f64),
-                        })
-                    })
-                    .collect::<Result<Vec<_>, CoreError>>()?;
-                return Ok(OutputValue::Data(Arc::new(Packet::new(
-                    Candidate::Choice { options },
-                ))));
+        // Compare with the first and last record held; only a query between
+        // them is searched in memory.
+        let (key, payload) = probe(reader, layout, start)?;
+        match key.as_slice().cmp(&query) {
+            Ordering::Greater => {
+                high = start;
+                continue;
+            }
+            Ordering::Equal => return options(&payload),
+            Ordering::Less => {}
+        }
+        let (key, payload) = probe(reader, layout, end - 1)?;
+        match key.as_slice().cmp(&query) {
+            Ordering::Less => {
+                low = end;
+                continue;
+            }
+            Ordering::Equal => return options(&payload),
+            Ordering::Greater => {}
+        }
+        let (mut inner_low, mut inner_high) = (start + 1, end - 1);
+        while inner_low < inner_high {
+            let index = inner_low + (inner_high - inner_low) / 2;
+            let (key, payload) = probe(reader, layout, index)?;
+            match key.as_slice().cmp(&query) {
+                Ordering::Less => inner_low = index + 1,
+                Ordering::Greater => inner_high = index,
+                Ordering::Equal => return options(&payload),
             }
         }
+        break;
     }
     Ok(fallback)
 }
@@ -224,6 +293,159 @@ mod tests {
         }
         data.extend(records.iter().copied().flatten());
         data
+    }
+
+    struct Counted<'a>(&'a [u8], Vec<usize>);
+    impl ReadArtifact for Counted<'_> {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_exact(&mut self, offset: u64, length: usize) -> Result<Vec<u8>, CoreError> {
+            self.1.push(length);
+            Slice(self.0).read_exact(offset, length)
+        }
+    }
+
+    #[test]
+    fn window_probes_match_a_reference_at_scale() {
+        // Keys of varied length sorted as stored (UTF-16LE bytes), with
+        // records of varied size so windows hold different record counts.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut reference = BTreeMap::new();
+        while reference.len() < 60_000 {
+            let length = 1 + (next() % 6) as usize;
+            let key: String = (0..length)
+                .map(|_| char::from_u32(0x3041 + (next() % 86) as u32).unwrap())
+                .collect();
+            let count = 1 + (next() % 4) as usize;
+            let candidates: Vec<String> = (0..count)
+                .map(|rank| format!("{key}{rank}{}", "語".repeat((next() % 9) as usize)))
+                .collect();
+            reference.insert(utf16(&key), (key, candidates));
+        }
+        let records: Vec<Vec<u8>> = reference
+            .iter()
+            .map(|(key, (_, candidates))| {
+                let mut record = key.clone();
+                for candidate in candidates {
+                    record.extend([0, 0]);
+                    record.extend(utf16(candidate));
+                }
+                record
+            })
+            .collect();
+        let data = encode(&records.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        validate(&data).unwrap();
+        let input = |reading: &str| {
+            OutputValue::Data(Arc::new(Packet::new(Candidate::Text {
+                text: reading.into(),
+                meta: None,
+            })))
+        };
+        let unknown = |reading: &str| {
+            ExactDictionary {
+                entries: BTreeMap::new(),
+            }
+            .lookup_output(&input(reading))
+            .unwrap()
+        };
+        let mut most = 0;
+        for (index, (key, candidates)) in reference.values().enumerate() {
+            let mut queries = vec![(key.clone(), Some(candidates))];
+            if index % 3 == 0 {
+                queries.push((format!("{key}ン"), None));
+            }
+            for (query, expected) in queries {
+                let mut reader = Counted(&data, Vec::new());
+                let output = lookup(&mut reader, &input(&query)).unwrap();
+                match expected {
+                    Some(candidates) => {
+                        let options = candidates
+                            .iter()
+                            .enumerate()
+                            .map(|(rank, text)| ChoiceOption {
+                                value: Candidate::Text {
+                                    text: text.clone(),
+                                    meta: None,
+                                },
+                                score: Some((MAX_OPTIONS - rank) as f64),
+                            })
+                            .collect();
+                        assert_eq!(
+                            output,
+                            OutputValue::Data(Arc::new(Packet::new(Candidate::Choice { options }))),
+                            "{query}"
+                        );
+                    }
+                    None => assert_eq!(output, unknown(&query), "{query}"),
+                }
+                assert!(reader.1.iter().all(|length| *length <= WINDOW));
+                most = most.max(reader.1.len());
+            }
+        }
+        // Header, about four steps of an offsets window and a records
+        // window, then the last records window. Single probes needed 33.
+        assert!(most <= 14, "{most} reads");
+    }
+
+    #[test]
+    fn windowed_search_keeps_outputs_and_bounds_host_reads() {
+        let keys: Vec<_> = (0..5000).map(|i| format!("よみ{i:05}")).collect();
+        let records: Vec<_> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| utf16(&format!("{key}\0表記{i}\0別{i}")))
+            .collect();
+        let data = encode(&records.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        validate(&data).unwrap();
+        let input = |reading: &str| {
+            OutputValue::Data(Arc::new(Packet::new(Candidate::Text {
+                text: reading.into(),
+                meta: None,
+            })))
+        };
+        let mut most = 0;
+        for (i, key) in keys.iter().enumerate() {
+            let mut reader = Counted(&data, Vec::new());
+            let output = lookup(&mut reader, &input(key)).unwrap();
+            let OutputValue::Data(packet) = output else {
+                panic!("missing result")
+            };
+            let Candidate::Choice { options } = &packet.root else {
+                panic!("missing candidates")
+            };
+            let texts: Vec<_> = options
+                .iter()
+                .map(|option| match &option.value {
+                    Candidate::Text { text, .. } => text.as_str(),
+                    _ => panic!("not text"),
+                })
+                .collect();
+            assert_eq!(texts, [format!("表記{i}"), format!("別{i}")]);
+            assert!(reader.1.iter().all(|length| *length <= WINDOW));
+            most = most.max(reader.1.len());
+        }
+        for missing in ["よみ", "よみ05000", "ん"] {
+            let mut reader = Counted(&data, Vec::new());
+            let unknown = input(missing);
+            assert_eq!(
+                lookup(&mut reader, &unknown).unwrap(),
+                ExactDictionary {
+                    entries: BTreeMap::new()
+                }
+                .lookup_output(&unknown)
+                .unwrap()
+            );
+        }
+        // Header, a few steps of an offsets window and a records window, and
+        // the last records window. A plain binary search needed 27.
+        assert!(most <= 7, "{most} reads");
     }
 
     #[test]
