@@ -374,6 +374,10 @@ mod producer {
             include_bytes!("../wasm/dictionary-exact-merge/definition.json"),
         ),
         (
+            "experimental.learning-rerank",
+            include_bytes!("../wasm/learning-rerank/definition.json"),
+        ),
+        (
             "text.zenzai-convert",
             include_bytes!("../wasm/zenzai-convert/definition.json"),
         ),
@@ -529,7 +533,7 @@ mod producer {
                 return Err(invalid("service definition differs"));
             }
         }
-        if definitions.len() != 58 {
+        if definitions.len() != 59 {
             return Err(invalid("approved inventory differs"));
         }
         let releases = releases(ledger)?;
@@ -772,7 +776,7 @@ mod producer {
                     .iter()
                     .map(|(kind, _)| (*kind).to_owned()),
             );
-            assert_eq!(kinds.len(), 58);
+            assert_eq!(kinds.len(), 59);
             let modules: std::collections::BTreeMap<_, _> = kinds
                 .iter()
                 .map(|kind| {
@@ -795,7 +799,7 @@ mod producer {
             let (second, other) = independent_items(&draft, &modules, &"b".repeat(40)).unwrap();
             assert_eq!(index["packages"], other["packages"]);
             assert_ne!(index["source"], other["source"]);
-            assert_eq!(first.len(), 58);
+            assert_eq!(first.len(), 59);
             for ((one, module), (two, _)) in first.iter().zip(&second) {
                 assert_eq!(one.manifest, two.manifest);
                 let manifest: Value = serde_json::from_slice(&one.manifest).unwrap();

@@ -13,10 +13,13 @@ test('committed ledger is canonical and lists every approved kind once', () => {
   const bytes = readFileSync(ledgerPath, 'utf8');
   const ledger = readLedger(bytes);
   assert.equal(encodeLedger(ledger), bytes.replaceAll('\r\n', '\n'));
-  assert.equal(ledger.releases.length, 58);
+  assert.equal(ledger.releases.length, 59);
   const merge = ledger.releases.find(r => r.kind === 'experimental.dictionary-exact-merge');
   assert.deepEqual(merge.features, []);
   assert.deepEqual(SERVICE_CRATES[merge.kind].capabilities, []);
+  const rerank = ledger.releases.find(r => r.kind === 'experimental.learning-rerank');
+  assert.deepEqual(rerank.features, []);
+  assert.deepEqual(SERVICE_CRATES[rerank.kind].capabilities, []);
   assert.deepEqual(ledger.releases.filter((r) => SERVICE_CRATES[r.kind]).map((r) => r.kind), Object.keys(SERVICE_CRATES));
   const optional = ledger.releases.filter((r) => r.features.includes('adopted-optional'));
   assert.equal(optional.length, 8);

@@ -249,6 +249,15 @@
    "packageBytes": 417165
   },
   {
+   "kind": "experimental.learning-rerank",
+   "version": "0.2.0",
+   "features": [],
+   "moduleSha256": "d3f8b818ea87f591d5f610648ef0c48a2cf3afd2edd7e46352df5e5d362879ed",
+   "moduleBytes": 315944,
+   "packageSha256": "9a1b5101e51c78988d2fc74ff0fd6b89c0e51c021de960e7cf5adade9ef61c84",
+   "packageBytes": 316731
+  },
+  {
    "kind": "experimental.line-endings",
    "version": "0.2.0",
    "features": [],

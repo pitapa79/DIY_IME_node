@@ -111,33 +111,70 @@ pub fn rerank(candidates: &[ChoiceOption], learned: Option<&[ChoiceOption]>) -> 
     options
 }
 
+/// ノードの定義（Registry 用と独立ゲスト用で共通）。
+pub fn definition() -> NodeDefinition {
+    let port = |id| {
+        Port::packet(id)
+            .with_language("ja")
+            .with_root(RootConstraint::Choice)
+    };
+    let mut definition = NodeDefinition::new(
+        KIND,
+        1,
+        vec![
+            InputPort::required(port("candidates")),
+            InputPort::optional(port("learned")),
+        ],
+        vec![port("out")],
+    );
+    definition.default_config = json!({});
+    definition.config_schema =
+        json!({"type": "object", "additionalProperties": false, "properties": {}});
+    definition
+}
+
+/// 設定は空のオブジェクトだけ。
+pub fn validate_config(config: &Value) -> Result<(), CoreError> {
+    match config.as_object() {
+        Some(object) if object.is_empty() => Ok(()),
+        _ => Err(CoreError::new("invalid-config", "expected an empty object")),
+    }
+}
+
+/// 入力から `out` を作る（Registry 用と独立ゲスト用で共通）。
+pub fn execute(inputs: &Inputs, config: &Value) -> Result<Outputs, CoreError> {
+    validate_config(config)?;
+    let candidates = match inputs.get("candidates") {
+        Some(OutputValue::Data(packet)) => choice(packet, "candidates")?,
+        Some(OutputValue::NoOutput) => {
+            return Ok([("out".into(), OutputValue::NoOutput)].into());
+        }
+        None => {
+            return Err(CoreError::new(
+                "missing-input",
+                "required input: candidates",
+            ));
+        }
+    };
+    let learned = match inputs.get("learned") {
+        Some(OutputValue::Data(packet)) => Some(choice(packet, "learned")?),
+        Some(OutputValue::NoOutput) | None => None,
+    };
+    let options = rerank(candidates, learned);
+    Ok([(
+        "out".into(),
+        OutputValue::Data(Arc::new(Packet::new(Candidate::Choice { options }))),
+    )]
+    .into())
+}
+
 impl Node for LearningRerank {
     fn definition(&self) -> NodeDefinition {
-        let port = |id| {
-            Port::packet(id)
-                .with_language("ja")
-                .with_root(RootConstraint::Choice)
-        };
-        let mut definition = NodeDefinition::new(
-            KIND,
-            1,
-            vec![
-                InputPort::required(port("candidates")),
-                InputPort::optional(port("learned")),
-            ],
-            vec![port("out")],
-        );
-        definition.default_config = json!({});
-        definition.config_schema =
-            json!({"type": "object", "additionalProperties": false, "properties": {}});
-        definition
+        definition()
     }
 
     fn validate_config(&self, config: &Value) -> Result<(), CoreError> {
-        match config.as_object() {
-            Some(object) if object.is_empty() => Ok(()),
-            _ => Err(CoreError::new("invalid-config", "expected an empty object")),
-        }
+        validate_config(config)
     }
 
     fn execute(
@@ -146,28 +183,6 @@ impl Node for LearningRerank {
         inputs: &Inputs,
         config: &Value,
     ) -> Result<Outputs, CoreError> {
-        self.validate_config(config)?;
-        let candidates = match inputs.get("candidates") {
-            Some(OutputValue::Data(packet)) => choice(packet, "candidates")?,
-            Some(OutputValue::NoOutput) => {
-                return Ok([("out".into(), OutputValue::NoOutput)].into());
-            }
-            None => {
-                return Err(CoreError::new(
-                    "missing-input",
-                    "required input: candidates",
-                ));
-            }
-        };
-        let learned = match inputs.get("learned") {
-            Some(OutputValue::Data(packet)) => Some(choice(packet, "learned")?),
-            Some(OutputValue::NoOutput) | None => None,
-        };
-        let options = rerank(candidates, learned);
-        Ok([(
-            "out".into(),
-            OutputValue::Data(Arc::new(Packet::new(Candidate::Choice { options }))),
-        )]
-        .into())
+        execute(inputs, config)
     }
 }
