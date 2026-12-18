@@ -28,7 +28,8 @@ pub struct NodeIdentity {
     pub kind: String,
     pub version: u32,
 }
-#[derive(Debug, Deserialize, Serialize)]
+/// 読み取りは `Deserialize` の手書き実装による（下記）。
+#[derive(Debug, Serialize)]
 #[serde(tag = "method", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Operation {
     Describe {},
@@ -37,7 +38,6 @@ pub enum Operation {
     },
     Resume {
         config: Value,
-        #[serde(deserialize_with = "present_json")]
         continuation: Value,
         response: service::HttpResponse,
         #[serde(default)]
@@ -56,14 +56,314 @@ pub enum Operation {
         resources: BTreeMap<String, Vec<u8>>,
     },
 }
-fn present_json<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
-    Value::deserialize(deserializer)
+/// `method` の値。派生実装の内部タグと同じく、名前と変種の番号を受け付ける。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Method {
+    Describe,
+    Validate,
+    Resume,
+    Prepare,
+    Execute,
 }
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(tag = "state", rename_all = "camelCase", deny_unknown_fields)]
+
+/// 内部タグ付きenumの派生実装は、`method` を探すため操作全体をいったん汎用の
+/// 中間表現に写してから各変種を読み直す。資源のバイト列（JSONでは数値の配列）は
+/// 1バイトごとに中間表現の要素になり、要求の解析時間の大半を占めていた。
+/// ここではキーを1回の走査で直接読み、受け付ける要求と拒む要求は派生実装と同じにする。
+impl<'de> Deserialize<'de> for Operation {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> serde::de::Visitor<'de> for Fields {
+            type Value = Operation;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a guest operation")
+            }
+            /// 派生実装と同じく、`[method, 各フィールド…]` の並びも受け付ける。
+            /// 省略できるフィールドは末尾にないとき既定値になり、余分な要素は拒む。
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Operation, A::Error> {
+                use serde::de::Error;
+                fn element<'de, A: serde::de::SeqAccess<'de>, T: Deserialize<'de>>(
+                    seq: &mut A,
+                    position: &mut usize,
+                ) -> Result<T, A::Error> {
+                    *position += 1;
+                    seq.next_element()?
+                        .ok_or_else(|| A::Error::invalid_length(*position, &"more elements"))
+                }
+                let mut position = 0;
+                let method: Method = element(&mut seq, &mut position)?;
+                let operation = match method {
+                    Method::Describe => Operation::Describe {},
+                    Method::Validate => Operation::Validate {
+                        config: element(&mut seq, &mut position)?,
+                    },
+                    Method::Resume => Operation::Resume {
+                        config: element(&mut seq, &mut position)?,
+                        continuation: element(&mut seq, &mut position)?,
+                        response: element(&mut seq, &mut position)?,
+                        resources: seq.next_element()?.unwrap_or_default(),
+                    },
+                    Method::Prepare => Operation::Prepare {
+                        config: element(&mut seq, &mut position)?,
+                        resources: element(&mut seq, &mut position)?,
+                    },
+                    Method::Execute => Operation::Execute {
+                        config: element(&mut seq, &mut position)?,
+                        inputs: element(&mut seq, &mut position)?,
+                        mode: seq.next_element::<Option<InputMode>>()?.flatten(),
+                        resources: seq.next_element()?.unwrap_or_default(),
+                    },
+                };
+                if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(A::Error::invalid_length(position + 1, &"fewer elements"));
+                }
+                Ok(operation)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Operation, A::Error> {
+                use serde::de::Error;
+                fn set<'de, A: serde::de::MapAccess<'de>, T: Deserialize<'de>>(
+                    map: &mut A,
+                    slot: &mut Option<T>,
+                    name: &'static str,
+                ) -> Result<(), A::Error> {
+                    if slot.is_some() {
+                        return Err(A::Error::duplicate_field(name));
+                    }
+                    *slot = Some(map.next_value()?);
+                    Ok(())
+                }
+                let mut method: Option<Method> = None;
+                let mut config: Option<Value> = None;
+                let mut continuation: Option<Value> = None;
+                let mut response: Option<service::HttpResponse> = None;
+                let mut inputs: Option<BTreeMap<String, WireValue>> = None;
+                let mut mode: Option<Option<InputMode>> = None;
+                let mut resources: Option<BTreeMap<String, Vec<u8>>> = None;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "method" => set(&mut map, &mut method, "method")?,
+                        "config" => set(&mut map, &mut config, "config")?,
+                        "continuation" => set(&mut map, &mut continuation, "continuation")?,
+                        "response" => set(&mut map, &mut response, "response")?,
+                        "inputs" => set(&mut map, &mut inputs, "inputs")?,
+                        "mode" => set(&mut map, &mut mode, "mode")?,
+                        "resources" => set(&mut map, &mut resources, "resources")?,
+                        other => return Err(A::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+                let method = method.ok_or_else(|| A::Error::missing_field("method"))?;
+                // 変種に属さないキーは、派生実装と同じく未知のフィールドとして拒む。
+                let allowed: &[&str] = match method {
+                    Method::Describe => &[],
+                    Method::Validate => &["config"],
+                    Method::Resume => &["config", "continuation", "response", "resources"],
+                    Method::Prepare => &["config", "resources"],
+                    Method::Execute => &["config", "inputs", "mode", "resources"],
+                };
+                for (name, present) in [
+                    ("config", config.is_some()),
+                    ("continuation", continuation.is_some()),
+                    ("response", response.is_some()),
+                    ("inputs", inputs.is_some()),
+                    ("mode", mode.is_some()),
+                    ("resources", resources.is_some()),
+                ] {
+                    if present && !allowed.contains(&name) {
+                        return Err(A::Error::unknown_field(name, allowed));
+                    }
+                }
+                let required =
+                    |value: Option<Value>, name| value.ok_or_else(|| A::Error::missing_field(name));
+                Ok(match method {
+                    Method::Describe => Operation::Describe {},
+                    Method::Validate => Operation::Validate {
+                        config: required(config, "config")?,
+                    },
+                    Method::Resume => Operation::Resume {
+                        config: required(config, "config")?,
+                        continuation: required(continuation, "continuation")?,
+                        response: response.ok_or_else(|| A::Error::missing_field("response"))?,
+                        resources: resources.unwrap_or_default(),
+                    },
+                    Method::Prepare => Operation::Prepare {
+                        config: required(config, "config")?,
+                        resources: resources.ok_or_else(|| A::Error::missing_field("resources"))?,
+                    },
+                    Method::Execute => Operation::Execute {
+                        config: required(config, "config")?,
+                        inputs: inputs.ok_or_else(|| A::Error::missing_field("inputs"))?,
+                        mode: mode.flatten(),
+                        resources: resources.unwrap_or_default(),
+                    },
+                })
+            }
+        }
+        const FIELDS: &[&str] = &[
+            "method",
+            "config",
+            "continuation",
+            "response",
+            "inputs",
+            "mode",
+            "resources",
+        ];
+        deserializer.deserialize_any(Fields)
+    }
+}
+
+/// 読み取りは `Deserialize` の手書き実装による（下記）。
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
 pub enum WireValue {
     Data { packet: Packet },
     NoOutput {},
+}
+
+/// 入力値を中間表現に写さずに直接読む。
+///
+/// 以前は操作全体が内部タグ付きenumの派生実装で中間表現に写されてから読まれていたため、
+/// `state` と Packet の最上位の候補のタグに変種の番号も使えた。受け付ける入力値と
+/// 拒む入力値はその頃と同じにする（`#[serde(tag = "state", rename_all = "camelCase",
+/// deny_unknown_fields)]` の派生実装と同じ形）。
+impl<'de> Deserialize<'de> for WireValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, IgnoredAny, MapAccess, SeqAccess, Unexpected, Visitor};
+        use std::fmt;
+
+        const STATES: &[&str] = &["data", "noOutput"];
+        enum State {
+            Data,
+            NoOutput,
+        }
+        impl<'de> Deserialize<'de> for State {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct StateVisitor;
+                impl Visitor<'_> for StateVisitor {
+                    type Value = State;
+                    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        formatter.write_str("variant identifier")
+                    }
+                    fn visit_u64<E: Error>(self, value: u64) -> Result<State, E> {
+                        match value {
+                            0 => Ok(State::Data),
+                            1 => Ok(State::NoOutput),
+                            _ => Err(E::invalid_value(
+                                Unexpected::Unsigned(value),
+                                &"variant index 0 <= i < 2",
+                            )),
+                        }
+                    }
+                    fn visit_str<E: Error>(self, value: &str) -> Result<State, E> {
+                        match value {
+                            "data" => Ok(State::Data),
+                            "noOutput" => Ok(State::NoOutput),
+                            other => Err(E::unknown_variant(other, STATES)),
+                        }
+                    }
+                }
+                deserializer.deserialize_any(StateVisitor)
+            }
+        }
+        enum Key {
+            State,
+            Packet,
+        }
+        impl<'de> Deserialize<'de> for Key {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct KeyVisitor;
+                impl Visitor<'_> for KeyVisitor {
+                    type Value = Key;
+                    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        formatter.write_str("field identifier")
+                    }
+                    fn visit_str<E: Error>(self, value: &str) -> Result<Key, E> {
+                        match value {
+                            "state" => Ok(Key::State),
+                            "packet" => Ok(Key::Packet),
+                            other => Err(E::unknown_field(other, &["state", "packet"])),
+                        }
+                    }
+                }
+                deserializer.deserialize_identifier(KeyVisitor)
+            }
+        }
+
+        struct WireVisitor;
+        impl<'de> Visitor<'de> for WireVisitor {
+            type Value = WireValue;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("internally tagged enum WireValue")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<WireValue, A::Error> {
+                let mut state = None;
+                let mut packet = None;
+                while let Some(key) = map.next_key::<Key>()? {
+                    match key {
+                        Key::State => {
+                            if state.is_some() {
+                                return Err(A::Error::duplicate_field("state"));
+                            }
+                            state = Some(map.next_value::<State>()?);
+                        }
+                        Key::Packet => {
+                            if packet.is_some() {
+                                return Err(A::Error::duplicate_field("packet"));
+                            }
+                            packet = Some(map.next_value::<crate::PacketInTaggedValue>()?.0);
+                        }
+                    }
+                }
+                match state.ok_or_else(|| A::Error::missing_field("state"))? {
+                    State::Data => Ok(WireValue::Data {
+                        packet: packet.ok_or_else(|| A::Error::missing_field("packet"))?,
+                    }),
+                    State::NoOutput if packet.is_some() => {
+                        Err(A::Error::unknown_field("packet", &[]))
+                    }
+                    State::NoOutput => Ok(WireValue::NoOutput {}),
+                }
+            }
+            /// 派生実装と同じく、先頭要素を `state`、残りを各変種のフィールドの並びとして読む。
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<WireValue, A::Error> {
+                let state = seq
+                    .next_element::<State>()?
+                    .ok_or_else(|| A::Error::missing_field("state"))?;
+                let (value, count) = match state {
+                    State::Data => {
+                        let packet = seq
+                            .next_element::<crate::PacketInTaggedValue>()?
+                            .ok_or_else(|| {
+                                A::Error::invalid_length(
+                                    0,
+                                    &"struct variant WireValue::Data with 1 element",
+                                )
+                            })?;
+                        (WireValue::Data { packet: packet.0 }, 1)
+                    }
+                    State::NoOutput => (WireValue::NoOutput {}, 0),
+                };
+                let mut extra = 0;
+                while seq.next_element::<IgnoredAny>()?.is_some() {
+                    extra += 1;
+                }
+                if extra > 0 {
+                    return Err(A::Error::invalid_length(
+                        count + extra,
+                        &format!("{count} elements in sequence").as_str(),
+                    ));
+                }
+                Ok(value)
+            }
+        }
+        deserializer.deserialize_any(WireVisitor)
+    }
 }
 
 struct Snapshots(BTreeMap<String, Vec<u8>>);
@@ -553,3 +853,5 @@ pub(crate) fn artifact_outputs(
 mod registry;
 #[cfg(diyime_select)]
 use registry::make_node;
+#[cfg(test)]
+mod operation_tests;
