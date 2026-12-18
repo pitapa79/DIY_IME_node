@@ -252,10 +252,10 @@
    "kind": "experimental.learning-rerank",
    "version": "0.2.0",
    "features": [],
-   "moduleSha256": "1f1c377a2c8cc7ddf87c7e38f8f94a6ceca39d150d31f9fc7d7e8e40364b2e24",
-   "moduleBytes": 315950,
-   "packageSha256": "1beb2691577d0a7a0f150b543fedef3060cbbfcfe4ef4fd2c969b9e836cb7c72",
-   "packageBytes": 316737
+   "moduleSha256": "d3f8b818ea87f591d5f610648ef0c48a2cf3afd2edd7e46352df5e5d362879ed",
+   "moduleBytes": 315944,
+   "packageSha256": "9a1b5101e51c78988d2fc74ff0fd6b89c0e51c021de960e7cf5adade9ef61c84",
+   "packageBytes": 316731
   },
   {
    "kind": "experimental.line-endings",

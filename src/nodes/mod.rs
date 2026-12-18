@@ -45,12 +45,6 @@ pub mod sentence_split;
 pub mod sequence_build;
 pub mod text_concat;
 
-/// 学習による並べ替え（本体 #416）。独立ゲスト wasm/learning-rerank で配布し、
-/// register_nodes には入れない（opt-in の開発用 Registry にだけ登録）。
-/// 既定の種類別ビルドに入れると他の種類の Wasm まで変わるので、使うビルドだけで作る。
-#[cfg(any(feature = "learning-rerank", feature = "opt-in-nodes"))]
-pub mod learning_rerank;
-
 /// Unregistered prototypes; intentionally excluded from register_nodes.
 pub mod paragraph_split;
 pub mod recovery;

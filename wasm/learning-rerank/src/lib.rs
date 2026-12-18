@@ -1,9 +1,9 @@
 //! 学習による候補の並べ替え `experimental.learning-rerank@1` の独立ゲスト（本体 #416）。
-//! 処理は `diy_ime2_nodes::nodes::learning_rerank` と同じ。権限・資源は使わない。
+//! 処理は `diy_ime2_nodes::learning_rerank` と同じ。権限・資源は使わない。
 use diy_ime2_nodes::{
     guest::service::{ServiceContext, ServiceNode, ServiceStep},
+    learning_rerank,
     node::{CoreError, Inputs, NodeDefinition},
-    nodes::learning_rerank,
 };
 use serde_json::Value;
 

@@ -26,7 +26,7 @@ pub mod flow_branch;
 #[path = "nodes/flow_input_select/mod.rs"]
 pub mod flow_input_select;
 #[cfg(feature = "opt-in-nodes")]
-pub use crate::nodes::learning_rerank;
+pub use crate::learning_rerank;
 #[cfg(feature = "opt-in-nodes")]
 #[path = "nodes/packet_compare/mod.rs"]
 pub mod packet_compare;

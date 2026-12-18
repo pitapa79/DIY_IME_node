@@ -30,3 +30,11 @@ pub mod guest;
 
 #[cfg(feature = "dictionary-artifact")]
 pub mod dictionary_artifact_guest;
+
+/// 学習による並べ替え（本体 #416）。独立ゲスト wasm/learning-rerank で配布し、
+/// register_nodes には入れない。既定の種類別ビルドや他のサービスノードの Wasm を
+/// 変えないよう、専用の機能 learning-rerank と開発用 opt-in-nodes でだけ作る。
+/// （src/nodes/mod.rs は移行元と同じであることを検査しているので、ここで宣言する。）
+#[cfg(any(feature = "learning-rerank", feature = "opt-in-nodes"))]
+#[path = "nodes/learning_rerank/mod.rs"]
+pub mod learning_rerank;
