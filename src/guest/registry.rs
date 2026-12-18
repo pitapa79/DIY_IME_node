@@ -80,6 +80,8 @@ dispatch! {
     #[cfg(feature = "adopted-optional")]
     "experimental.flow-input-select" => crate::opt_in::flow_input_select::FlowInputSelect,
     #[cfg(feature = "opt-in-nodes")]
+    "experimental.learning-rerank" => crate::opt_in::learning_rerank::LearningRerank,
+    #[cfg(feature = "opt-in-nodes")]
     "experimental.packet-compare" => crate::opt_in::packet_compare::PacketCompare,
     #[cfg(feature = "opt-in-nodes")]
     "experimental.score-combine" => crate::opt_in::score_combine::ScoreCombine,

@@ -30,6 +30,9 @@ export const SERVICE_CRATES = {
   'experimental.dictionary-exact-merge': {
     package: 'dictionary-exact-merge', wasm: 'dictionary_exact_merge.wasm', capabilities: [],
   },
+  'experimental.learning-rerank': {
+    package: 'learning-rerank', wasm: 'learning_rerank.wasm', capabilities: [],
+  },
   'text.zenzai-convert': {
     package: 'diyime2-zenzai-convert-guest', wasm: 'diyime2_zenzai_convert_guest.wasm',
     capabilities: [{ id: 'inference.use', binding: 'zenz' }],

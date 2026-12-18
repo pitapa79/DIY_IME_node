@@ -12,7 +12,7 @@
 
 ## 台帳 `releases/node-releases.json`
 
-承認済みの全 kind（現在57件）を kind 順に1件ずつ記録する。自分のクレートを持つサービスノード（現在 `text.zenzai-convert` の1件、[説明](zenzai-convert.md#パッケージ)）も同じ台帳に載る。
+承認済みの全 kind（現在59件）を kind 順に1件ずつ記録する。自分のクレートを持つサービスノード（現在 `text.zenzai-convert`（[説明](zenzai-convert.md#パッケージ)）、`experimental.dictionary-exact-merge`、`experimental.learning-rerank`（[説明](../wasm/learning-rerank/README.md)）の3件）も同じ台帳に載る。
 
 | 項目 | 意味 |
 | --- | --- |

@@ -26,6 +26,8 @@ pub mod flow_branch;
 #[path = "nodes/flow_input_select/mod.rs"]
 pub mod flow_input_select;
 #[cfg(feature = "opt-in-nodes")]
+pub use crate::learning_rerank;
+#[cfg(feature = "opt-in-nodes")]
 #[path = "nodes/packet_compare/mod.rs"]
 pub mod packet_compare;
 #[cfg(feature = "opt-in-nodes")]
@@ -157,5 +159,6 @@ pub fn register(registry: &mut Registry) -> Result<(), CoreError> {
     registry.register(text_length::TextLength)?;
     registry.register(text_script_classify::TextScriptClassify)?;
     registry.register(text_script_split::TextScriptSplit)?;
-    registry.register(text_number_unit_extract::TextNumberUnitExtract)
+    registry.register(text_number_unit_extract::TextNumberUnitExtract)?;
+    registry.register(learning_rerank::LearningRerank)
 }
