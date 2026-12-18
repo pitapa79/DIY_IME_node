@@ -314,3 +314,58 @@ fn private_registry_engine_executes_and_skips_required_no_output() {
         );
     }
 }
+
+#[test]
+fn indexed_deduplicate_matches_a_pairwise_reference() {
+    let mut state = 7u64;
+    let mut next = |bound: u64| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) % bound
+    };
+    let leaf = |next: &mut dyn FnMut(u64) -> u64| {
+        let word = ["あ", "い", "う", "愛", "藍", ""][next(6) as usize];
+        let meta = match next(4) {
+            0 => Some(TextMeta {
+                reading: Some("あい".into()),
+                source_span: None,
+            }),
+            1 => Some(TextMeta {
+                reading: None,
+                source_span: Some([0, 1]),
+            }),
+            _ => None,
+        };
+        Candidate::Text {
+            text: word.into(),
+            meta,
+        }
+    };
+    for _ in 0..50 {
+        let count = next(300) as usize;
+        let mut source = Vec::with_capacity(count);
+        for _ in 0..count {
+            let value = match next(5) {
+                0 => Candidate::Sequence {
+                    items: (0..next(3)).map(|_| leaf(&mut next)).collect(),
+                },
+                1 => Candidate::Choice {
+                    options: (0..next(3))
+                        .map(|_| option(leaf(&mut next), [None, Some(1.0)][next(2) as usize]))
+                        .collect(),
+                },
+                _ => leaf(&mut next),
+            };
+            source.push(option(value, Some(next(4) as f64)));
+        }
+        let mut expected: Vec<ChoiceOption> = Vec::new();
+        for item in &source {
+            if !expected.iter().any(|kept| kept.value == item.value) {
+                expected.push(item.clone());
+            }
+        }
+        let output = deduplicate(&choice(source)).unwrap();
+        assert_eq!(options(&output), expected.as_slice());
+    }
+}
