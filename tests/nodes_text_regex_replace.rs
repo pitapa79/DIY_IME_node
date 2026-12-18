@@ -241,3 +241,27 @@ fn registry_and_engine_use_the_actual_node() {
         );
     }
 }
+#[test]
+fn alternating_patterns_each_use_their_own_program() {
+    let text = |output: OutputValue| -> String {
+        let OutputValue::Data(packet) = output else {
+            panic!("expected data")
+        };
+        let Candidate::Text { text, .. } = &packet.root else {
+            panic!("expected Text")
+        };
+        text.clone()
+    };
+    let digits = json!({ "pattern": "[0-9]+", "replacement": "#", "mode": "all" });
+    let kana = json!({ "pattern": "[ぁ-ん]+", "replacement": "*", "mode": "first" });
+    for _ in 0..3 {
+        TextRegexReplace.validate_config(&digits).unwrap();
+        assert_eq!(text(run(data("あ12い345"), &digits).unwrap()), "あ#い#");
+        assert_eq!(text(run(data("あ12い345"), &kana).unwrap()), "*12い345");
+        let broken = json!({ "pattern": "(", "replacement": "", "mode": "all" });
+        assert_eq!(
+            run(data("あ"), &broken).unwrap_err().code,
+            "invalid-pattern"
+        );
+    }
+}
