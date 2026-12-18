@@ -1,0 +1,12 @@
+[package]
+name = "learning-rerank"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+diy-ime2-nodes = { path = "../..", features = ["custom-guest", "learning-rerank"] }
+serde_json = "1"
