@@ -9,7 +9,7 @@ use dictionary_exact::artifact;
 #[cfg(feature = "large-dictionary-probe")]
 use dictionary_exact::artifact::compact as artifact;
 use diy_ime2_wasm_resource_sdk::{Operation, Request, Resource};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 fn decode(bytes: &[u8]) -> Result<Request<Value, BTreeMap<String, WireValue>>, CoreError> {
@@ -28,16 +28,6 @@ fn decode(bytes: &[u8]) -> Result<Request<Value, BTreeMap<String, WireValue>>, C
         ));
     }
     Ok(request)
-}
-fn reply(result: Result<Value, CoreError>) -> Vec<u8> {
-    let value = match result {
-        Ok(data) => json!({"apiVersion":1,"ok":true,"data":data}),
-        Err(error) => json!({"apiVersion":1,"ok":false,"error":error}),
-    };
-    match serde_json::to_vec(&value) {
-        Ok(bytes) if bytes.len()<=guest::MAX_MESSAGE_BYTES=>bytes,
-        _=>serde_json::to_vec(&json!({"apiVersion":1,"ok":false,"error":{"code":"guest-limit","message":"guest response exceeds limit"}})).unwrap(),
-    }
 }
 #[cfg(feature = "dictionary-artifact-producer")]
 pub fn handle_prepare(bytes: &[u8]) -> Vec<u8> {
@@ -98,9 +88,10 @@ pub fn handle_prepare(bytes: &[u8]) -> Vec<u8> {
             CoreError::new("dictionary-not-prepared", "artifact acknowledgement failed")
         })?;
         serde_json::to_value(acknowledgement)
+            .map(guest::Data::Json)
             .map_err(|_| CoreError::new("guest-json", "artifact acknowledgement encoding failed"))
     })();
-    reply(result)
+    guest::reply(result)
 }
 
 pub fn handle_execute(bytes: &[u8]) -> Vec<u8> {
@@ -125,7 +116,11 @@ pub fn handle_execute(bytes: &[u8]) -> Vec<u8> {
                 "unsupported dictionary artifact format",
             ));
         }
-        let definition = dictionary_exact::DictionaryExact.definition();
+        let definition = guest::artifact_definition(
+            dictionary_exact::KIND,
+            1,
+            &dictionary_exact::DictionaryExact,
+        );
         let inputs = guest::artifact_inputs(&definition, inputs)?;
         let input = inputs
             .get("in")
@@ -139,12 +134,13 @@ pub fn handle_execute(bytes: &[u8]) -> Vec<u8> {
         let output: OutputValue = artifact::lookup(&mut resource, input)?;
         guest::artifact_outputs(&definition, [("out".into(), output)].into())
     })();
-    reply(result)
+    guest::reply(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     fn request() -> Value {
         json!({"apiVersion":1,"node":{"kind":"text.dictionary-exact","version":1},
             "operation":{"method":"executePrepared","config":{"path":"dictionary.tsv"},
@@ -182,6 +178,17 @@ mod tests {
         assert_eq!(error(&value), "guest-input");
         // Native builds have no ambient-file fallback, even for a valid descriptor.
         assert_eq!(error(&request()), "dictionary-read");
+    }
+    #[test]
+    fn failure_reply_bytes_stay_identical() {
+        assert_eq!(
+            handle_execute(b"["),
+            br#"{"apiVersion":1,"error":{"code":"guest-json","message":"invalid resource guest request"},"ok":false}"#
+        );
+        assert_eq!(
+            handle_execute(&serde_json::to_vec(&request()).unwrap()),
+            br#"{"apiVersion":1,"error":{"code":"dictionary-read","message":"prepared resource read failed"},"ok":false}"#
+        );
     }
     #[cfg(feature = "dictionary-artifact-producer")]
     #[test]

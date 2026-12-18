@@ -235,3 +235,69 @@ fn describe_and_prepare_reject_unknown_authority_input_or_null_resource_fields()
         true
     );
 }
+/// Representative requests whose reply bytes must stay identical (Host compatibility).
+const PINNED_REPLIES: &[(&str, &str)] = &[
+    (
+        r#"{"apiVersion":1,"node":{"kind":"text.romaji-to-hiragana","version":1},"operation":{"method":"execute","config":{"overrides":[],"unknown":"preserve"},"inputs":{"in":{"state":"data","packet":{"version":1,"root":{"type":"text","text":"kyouhaiitenkidesun"}}}},"mode":"compose"}}"#,
+        r#"{"apiVersion":1,"data":{"out":{"packet":{"root":{"text":"きょうはいいてんきです","type":"text"},"version":1},"state":"data"},"pending":{"packet":{"root":{"text":"n","type":"text"},"version":1},"state":"data"}},"ok":true}"#,
+    ),
+    (
+        r#"{"apiVersion":1,"node":{"kind":"experimental.packet-passthrough","version":1},"operation":{"method":"execute","config":{},"inputs":{"in":{"state":"data","packet":{"root":{"items":[{"type":"text","text":"今日は","meta":{"sourceSpan":[0,3],"reading":"きょうは"}},{"text":"\"\\\n\u0001🐈","meta":{},"type":"text"},{"type":"choice","options":[{"score":1e300,"value":{"type":"text","text":"a","meta":{"sourceSpan":[3,4]}}},{"value":{"type":"sequence","items":[]},"score":-0.0},{"value":{"type":"choice","options":[]},"score":2},{"value":{"type":"text","text":""}},{"value":{"type":"text","text":"b"},"score":0.1}]}],"type":"sequence"},"version":1}}}}}"#,
+        r#"{"apiVersion":1,"data":{"out":{"packet":{"root":{"items":[{"meta":{"reading":"きょうは","sourceSpan":[0,3]},"text":"今日は","type":"text"},{"meta":{},"text":"\"\\\n\u0001🐈","type":"text"},{"options":[{"score":1e+300,"value":{"meta":{"sourceSpan":[3,4]},"text":"a","type":"text"}},{"score":-0.0,"value":{"items":[],"type":"sequence"}},{"score":2.0,"value":{"options":[],"type":"choice"}},{"value":{"text":"","type":"text"}},{"score":0.1,"value":{"text":"b","type":"text"}}],"type":"choice"}],"type":"sequence"},"version":1},"state":"data"}},"ok":true}"#,
+    ),
+    (
+        r#"{"apiVersion":1,"node":{"kind":"text.select-candidates","version":1},"operation":{"method":"execute","config":{"unscored":0},"inputs":{"in":{"state":"data","packet":{"version":1,"root":{"type":"choice","options":[{"value":{"type":"text","text":"今日","meta":{"reading":"きょう","sourceSpan":[0,3]}},"score":-1.5},{"value":{"type":"text","text":"京"},"score":2.25}]}}}}}}"#,
+        r#"{"apiVersion":1,"data":{"out":{"packet":{"root":{"text":"京","type":"text"},"version":1},"state":"data"}},"ok":true}"#,
+    ),
+    (
+        r#"{"apiVersion":1,"node":{"kind":"text.stringify","version":1},"operation":{"method":"execute","config":{},"inputs":{"in":{"state":"data","packet":{"version":1,"root":{"type":"sequence","items":[{"type":"text","text":"今日は","meta":{"reading":"きょうは"}},{"type":"text","text":"晴れ"}]}}}}}}"#,
+        r#"{"apiVersion":1,"data":{"out":{"packet":{"root":{"text":"今日は晴れ","type":"text"},"version":1},"state":"data"}},"ok":true}"#,
+    ),
+    (
+        r#"{"apiVersion":1,"node":{"kind":"text.romaji-to-hiragana","version":1},"operation":{"method":"execute","config":{"overrides":[],"unknown":"preserve"},"inputs":{"in":{"state":"noOutput"}},"mode":"finalize"}}"#,
+        r#"{"apiVersion":1,"data":{"out":{"state":"noOutput"},"pending":{"state":"noOutput"}},"ok":true}"#,
+    ),
+    (
+        r#"{"apiVersion":1,"node":{"kind":"text.select-candidates","version":1},"operation":{"method":"validate","config":{"unscored":0}}}"#,
+        r#"{"apiVersion":1,"data":{"valid":true},"ok":true}"#,
+    ),
+    (
+        r#"{"apiVersion":1,"node":{"kind":"text.stringify","version":1},"operation":{"method":"describe"}}"#,
+        r#"{"apiVersion":1,"data":{"configSchema":{"additionalProperties":false,"type":"object"},"defaultConfig":{},"inputs":[{"port":{"dataType":{"id":"text-packet","version":1},"id":"in","language":"ja","root":"any"},"required":true}],"kind":"text.stringify","outputs":[{"dataType":{"id":"text-packet","version":1},"id":"out","language":"ja","root":"text"}],"version":1},"ok":true}"#,
+    ),
+    (
+        r#"{"apiVersion":1,"#,
+        r#"{"apiVersion":1,"error":{"code":"guest-json","message":"invalid guest request"},"ok":false}"#,
+    ),
+    (
+        r#"{"apiVersion":2,"node":{"kind":"text.stringify","version":1},"operation":{"method":"describe"}}"#,
+        r#"{"apiVersion":1,"error":{"code":"guest-version","message":"unsupported guest API"},"ok":false}"#,
+    ),
+    (
+        r#"{"apiVersion":1,"node":{"kind":"text.unknown","version":1},"operation":{"method":"describe"}}"#,
+        r#"{"apiVersion":1,"error":{"code":"unknown-kind","message":"guest Node kind/version is not registered"},"ok":false}"#,
+    ),
+    (
+        r#"{"apiVersion":1,"node":{"kind":"text.select-candidates","version":1},"operation":{"method":"execute","config":{},"inputs":{}}}"#,
+        r#"{"apiVersion":1,"error":{"code":"invalid-config","message":"expected exactly this setting: unscored"},"ok":false}"#,
+    ),
+    (
+        r#"{"apiVersion":1,"node":{"kind":"text.romaji-to-hiragana","version":1},"operation":{"method":"execute","config":{"overrides":[],"unknown":"preserve"},"inputs":{"in":{"state":"data","packet":{"version":1,"root":{"type":"sequence","items":[]}}}}}}"#,
+        r#"{"apiVersion":1,"error":{"code":"invalid-root","message":"input root does not match port"},"ok":false}"#,
+    ),
+    (
+        r#"{"apiVersion":1,"node":{"kind":"text.stringify","version":1},"operation":{"method":"execute","config":{},"inputs":{}}}"#,
+        r#"{"apiVersion":1,"error":{"code":"missing-input","message":"required input port is missing"},"ok":false}"#,
+    ),
+    (
+        r#"{"apiVersion":1,"node":{"kind":"text.stringify","version":1},"operation":{"method":"execute","config":{},"inputs":{"in":{"state":"data","packet":{"version":1,"root":{"type":"choice","options":[]}}}}}}"#,
+        r#"{"apiVersion":1,"error":{"code":"unresolved-choice","message":"select candidates before stringifying"},"ok":false}"#,
+    ),
+];
+#[test]
+fn reply_bytes_stay_identical_for_representative_requests() {
+    for (request, expected) in PINNED_REPLIES {
+        let reply = String::from_utf8(guest::handle(request.as_bytes())).unwrap();
+        assert_eq!(reply, *expected, "{request}");
+    }
+}
