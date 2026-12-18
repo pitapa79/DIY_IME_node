@@ -339,3 +339,92 @@ fn a_full_candidate_list_is_reranked_quickly() {
         started.elapsed()
     );
 }
+
+fn run_with(
+    candidates: Vec<ChoiceOption>,
+    extra: &[(&str, OutputValue)],
+) -> Vec<(String, Option<f64>)> {
+    let mut inputs: Inputs = [("candidates".into(), data(candidates))].into();
+    for (port, value) in extra {
+        inputs.insert((*port).into(), value.clone());
+    }
+    let outputs = execute(&inputs).unwrap();
+    let OutputValue::Data(packet) = &outputs["out"] else {
+        panic!("expected Data")
+    };
+    packet.validate().unwrap();
+    let Candidate::Choice { options } = &packet.root else {
+        panic!("expected Choice")
+    };
+    options
+        .iter()
+        .map(|option| match &option.value {
+            Candidate::Text { text, .. } => (text.clone(), option.score),
+            other => (format!("{other:?}"), option.score),
+        })
+        .collect()
+}
+
+#[test]
+fn suppressed_words_are_removed_everywhere_and_learning_cannot_bring_them_back() {
+    let result = run_with(
+        vec![
+            option("降水", Some(90.0)),
+            option("洪水", Some(80.0)),
+            option("降水", Some(10.0)),
+        ],
+        &[
+            ("learned", data(vec![option("降水", Some(9.0))])),
+            ("weights", data(vec![option("降水", Some(5.0))])),
+            ("suppressed", data(vec![option("降水", None)])),
+        ],
+    );
+    assert_eq!(result, vec![("洪水".into(), Some(80.0))]);
+}
+
+#[test]
+fn weights_order_before_learning_and_scores_follow_the_order() {
+    let result = run_with(
+        vec![
+            option("a", Some(5.0)),
+            option("b", Some(4.0)),
+            option("c", Some(3.0)),
+            option("d", Some(2.0)),
+        ],
+        &[
+            (
+                "learned",
+                data(vec![option("d", Some(100.0)), option("c", Some(1.0))]),
+            ),
+            (
+                "weights",
+                data(vec![option("c", Some(1.0)), option("a", Some(-1.0))]),
+            ),
+        ],
+    );
+    assert_eq!(names(&result), ["c", "d", "b", "a"]);
+    // 前に出た候補は元の最大（5）より上、後ろへ回した候補は元の最小（2）より下。
+    let scores: Vec<f64> = result.iter().map(|(_, score)| score.unwrap()).collect();
+    assert_eq!(scores, [7.0, 6.0, 4.0, 1.0]);
+}
+
+#[test]
+fn unscored_candidates_stay_unscored_with_weights_and_no_output_ports_are_ignored() {
+    let result = run_with(
+        vec![option("x", None), option("y", None)],
+        &[
+            ("weights", data(vec![option("y", Some(2.0))])),
+            ("suppressed", OutputValue::NoOutput),
+        ],
+    );
+    assert_eq!(result, vec![("y".into(), None), ("x".into(), None)]);
+    // 重みが 0・非有限のものは無視する。
+    let result = run_with(
+        vec![option("x", Some(1.0)), option("y", Some(0.5))],
+        &[("weights", data(vec![option("y", Some(0.0))]))],
+    );
+    assert_eq!(
+        result,
+        vec![("x".into(), Some(1.0)), ("y".into(), Some(0.5))]
+    );
+}
