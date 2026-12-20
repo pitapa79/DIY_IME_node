@@ -16,6 +16,8 @@ opt-in-nodes = ["adopted-optional", "dep:unicode-segmentation"]
 dictionary-artifact = ["dep:diy-ime2-wasm-resource-sdk"]
 dictionary-artifact-producer = ["dictionary-artifact", "diy-ime2-wasm-resource-sdk/artifact-output"]
 large-dictionary-probe = ["dictionary-artifact"]
+dictionary-lattice = ["dictionary-artifact"]
+dictionary-lattice-producer = ["dictionary-lattice", "diy-ime2-wasm-resource-sdk/artifact-output"]
 regex = ["dep:regex"]
 
 [dependencies]
@@ -35,7 +37,7 @@ bench = false
 
 [workspace]
 resolver = "3"
-members = ["sdk/runtime", "sdk/wasm-resource-sdk", "wasm/dictionary-artifact", "wasm/zenzai-convert", "wasm/dictionary-exact-merge", "wasm/learning-rerank"]
+members = ["sdk/runtime", "sdk/wasm-resource-sdk", "wasm/dictionary-artifact", "wasm/zenzai-convert", "wasm/dictionary-exact-merge", "wasm/learning-rerank", "wasm/dictionary-lattice"]
 default-members = ["."]
 
 [lib]
