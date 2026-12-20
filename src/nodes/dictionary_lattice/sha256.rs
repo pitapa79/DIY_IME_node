@@ -51,29 +51,68 @@ fn block(state: &mut [u32; 8], chunk: &[u8]) {
     }
 }
 
+/// 少しずつ与えられるバイト列の SHA-256。
+pub struct Hasher {
+    state: [u32; 8],
+    pending: Vec<u8>,
+    length: u64,
+}
+impl Default for Hasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Hasher {
+    pub fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            pending: Vec::with_capacity(64),
+            length: 0,
+        }
+    }
+    pub fn update(&mut self, mut bytes: &[u8]) {
+        self.length += bytes.len() as u64;
+        if !self.pending.is_empty() {
+            let take = (64 - self.pending.len()).min(bytes.len());
+            self.pending.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+            if self.pending.len() < 64 {
+                return;
+            }
+            let chunk = std::mem::take(&mut self.pending);
+            block(&mut self.state, &chunk);
+        }
+        let mut chunks = bytes.chunks_exact(64);
+        for chunk in &mut chunks {
+            block(&mut self.state, chunk);
+        }
+        self.pending.extend_from_slice(chunks.remainder());
+    }
+    pub fn finish(mut self) -> [u8; 32] {
+        let rest = std::mem::take(&mut self.pending);
+        let mut tail = [0u8; 128];
+        tail[..rest.len()].copy_from_slice(&rest);
+        tail[rest.len()] = 0x80;
+        let used = if rest.len() < 56 { 64 } else { 128 };
+        tail[used - 8..used].copy_from_slice(&(self.length * 8).to_be_bytes());
+        for chunk in tail[..used].chunks_exact(64) {
+            block(&mut self.state, chunk);
+        }
+        let mut out = [0u8; 32];
+        for (o, s) in out.chunks_exact_mut(4).zip(self.state) {
+            o.copy_from_slice(&s.to_be_bytes());
+        }
+        out
+    }
+}
+
 pub fn digest(bytes: &[u8]) -> [u8; 32] {
-    let mut state: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let mut chunks = bytes.chunks_exact(64);
-    for chunk in &mut chunks {
-        block(&mut state, chunk);
-    }
-    let rest = chunks.remainder();
-    let mut tail = [0u8; 128];
-    tail[..rest.len()].copy_from_slice(rest);
-    tail[rest.len()] = 0x80;
-    let used = if rest.len() < 56 { 64 } else { 128 };
-    tail[used - 8..used].copy_from_slice(&((bytes.len() as u64) * 8).to_be_bytes());
-    for chunk in tail[..used].chunks_exact(64) {
-        block(&mut state, chunk);
-    }
-    let mut out = [0u8; 32];
-    for (o, s) in out.chunks_exact_mut(4).zip(state) {
-        o.copy_from_slice(&s.to_be_bytes());
-    }
-    out
+    let mut hasher = Hasher::new();
+    hasher.update(bytes);
+    hasher.finish()
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -98,5 +137,10 @@ mod tests {
             hex(&digest(&long)),
             "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
         );
+        let mut split = Hasher::new();
+        for part in long.chunks(7) {
+            split.update(part);
+        }
+        assert_eq!(split.finish(), digest(&long));
     }
 }

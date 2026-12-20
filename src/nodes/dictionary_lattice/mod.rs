@@ -5,8 +5,12 @@
 //!   索引を作る。宣言した単語一覧（reading, surface, weight）だけを格子に混ぜる。
 //! - 費用は小さいほど良い。同じ費用なら辞書の宣言順・行番号順。
 //! - 出所（辞書の順番・行番号・区間）は候補ごとに返すが、Packet には載せない。
+//! - 作成はソースを少しずつ読み、索引を少しずつ書く（ソース全体を持たない）。
+//!   探索は索引を範囲読取で読む。読取の回数を抑えるよう、前方一致の範囲を
+//!   1文字ずつ狭め、接続費用は行ごとにまとめて読む。
 use crate::CoreError;
-use std::cmp::Reverse;
+use std::borrow::Cow;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 
 pub mod sha256;
@@ -24,9 +28,12 @@ pub const UNKNOWN_COST: u32 = 20_000;
 pub const DEFAULT_LIST_POS: &str = "名詞,一般,*,*,*,*,*";
 /// 単語一覧の語を、その品詞の語の費用の中央値からどれだけ優先するか。
 pub const DEFAULT_LIST_BONUS: u16 = 500;
+/// ソースを読む1回の大きさ。SDK の1回の上限（64 KiB）以下。
+pub const READ_CHUNK: usize = 32 * 1024;
+const MAX_LINE: usize = 4096;
 const MAX_SEARCH_STATES: usize = 262_144;
-const MAGIC: &[u8; 8] = b"DIYLAT01";
-const HEADER: usize = 80;
+const MAGIC: &[u8; 8] = b"DIYLAT02";
+const TRAILER: usize = 80;
 const READING: usize = 12;
 const ENTRY: usize = 16;
 
@@ -38,6 +45,33 @@ fn source_err(message: &str) -> CoreError {
 }
 fn invalid() -> CoreError {
     err("lattice-not-prepared", "invalid prepared lattice index")
+}
+
+/// 範囲読取できるバイト列。SDK の Resource と、試験用のスライスが実装する。
+pub trait Bytes {
+    fn len(&self) -> u64;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn read(&self, offset: u64, length: usize) -> Result<Cow<'_, [u8]>, CoreError>;
+}
+impl Bytes for [u8] {
+    fn len(&self) -> u64 {
+        <[u8]>::len(self) as u64
+    }
+    fn read(&self, offset: u64, length: usize) -> Result<Cow<'_, [u8]>, CoreError> {
+        let start = usize::try_from(offset).map_err(|_| invalid())?;
+        let end = start.checked_add(length).ok_or_else(invalid)?;
+        self.get(start..end).map(Cow::Borrowed).ok_or_else(invalid)
+    }
+}
+impl Bytes for Vec<u8> {
+    fn len(&self) -> u64 {
+        <[u8]>::len(self) as u64
+    }
+    fn read(&self, offset: u64, length: usize) -> Result<Cow<'_, [u8]>, CoreError> {
+        self.as_slice().read(offset, length)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,89 +101,154 @@ pub enum Role {
 }
 pub struct Source<'a> {
     pub role: Role,
-    pub bytes: &'a [u8],
+    pub bytes: &'a dyn Bytes,
 }
 
-struct Row {
-    source: u8,
+/// ソースを行ごとに読み、同時に SHA-256 を計算する。
+struct Lines<'a> {
+    source: &'a dyn Bytes,
+    offset: u64,
+    buffer: Vec<u8>,
+    start: usize,
     line: u32,
-    reading: (usize, usize),
-    surface: (usize, usize),
-    lid: u16,
-    rid: u16,
-    cost: u16,
+    hash: sha256::Hasher,
+}
+impl<'a> Lines<'a> {
+    fn new(source: &'a dyn Bytes) -> Self {
+        Self {
+            source,
+            offset: 0,
+            buffer: Vec::new(),
+            start: 0,
+            line: 0,
+            hash: sha256::Hasher::new(),
+        }
+    }
+    /// 次の空でない行（行番号、内容）。終わりなら None。
+    fn next_line(&mut self) -> Result<Option<(u32, String)>, CoreError> {
+        loop {
+            if let Some(end) = self.buffer[self.start..].iter().position(|&b| b == b'\n') {
+                let raw = &self.buffer[self.start..self.start + end];
+                self.start += end + 1;
+                self.line += 1;
+                let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+                let mut text =
+                    std::str::from_utf8(raw).map_err(|_| source_err("source is not UTF-8"))?;
+                if self.line == 1 {
+                    text = text.strip_prefix('\u{feff}').unwrap_or(text);
+                }
+                if !text.is_empty() {
+                    return Ok(Some((self.line, text.to_string())));
+                }
+                continue;
+            }
+            if self.buffer.len() - self.start > MAX_LINE {
+                return Err(source_err("line too long"));
+            }
+            self.buffer.drain(..self.start);
+            self.start = 0;
+            let rest = self.source.len() - self.offset;
+            if rest == 0 {
+                if self.buffer.is_empty() {
+                    return Ok(None);
+                }
+                self.buffer.push(b'\n');
+                continue;
+            }
+            let take = rest.min(READ_CHUNK as u64) as usize;
+            let part = self.source.read(self.offset, take)?;
+            if part.len() != take {
+                return Err(source_err("short source read"));
+            }
+            self.hash.update(&part);
+            self.buffer.extend_from_slice(&part);
+            self.offset += take as u64;
+        }
+    }
+    fn finish(mut self) -> Result<[u8; 32], CoreError> {
+        while self.next_line()?.is_some() {}
+        Ok(self.hash.finish())
+    }
 }
 
-fn text(bytes: &[u8]) -> Result<&str, CoreError> {
-    let text = std::str::from_utf8(bytes).map_err(|_| source_err("source is not UTF-8"))?;
-    Ok(text.strip_prefix('\u{feff}').unwrap_or(text))
-}
 fn number<T: std::str::FromStr>(field: &str) -> Result<T, CoreError> {
     if field.is_empty() || !field.bytes().all(|b| b.is_ascii_digit()) {
         return Err(source_err("invalid number"));
     }
     field.parse().map_err(|_| source_err("number out of range"))
 }
-fn lines(text: &str) -> impl Iterator<Item = (u32, &str)> {
-    text.split('\n')
-        .enumerate()
-        .map(|(i, l)| (i as u32 + 1, l.strip_suffix('\r').unwrap_or(l)))
-        .filter(|(_, l)| !l.is_empty())
-}
-fn offset(base: &str, part: &str) -> (usize, usize) {
-    let start = part.as_ptr() as usize - base.as_ptr() as usize;
-    (start, start + part.len())
-}
 
-/// 接続費用表のモデル ID。語彙はこれに結び付けて検査する。
-pub fn model_id(connection: &[u8]) -> Result<String, CoreError> {
-    let (n, _) = parse_connection(connection)?;
-    Ok(format!(
-        "mozc-connection:{}:{n}",
-        sha256::hex(&sha256::digest(connection))
-    ))
+/// 語の記録を1つの領域に詰めて持つ（ソースは持たない）。
+/// [lid u16][rid u16][cost u16][source u8][line u24][reading len u8][surface len u16][reading][surface]
+#[derive(Default)]
+struct Arena {
+    bytes: Vec<u8>,
+    rows: Vec<u32>,
 }
-
-fn parse_connection(bytes: &[u8]) -> Result<(usize, Vec<u16>), CoreError> {
-    let text = text(bytes)?;
-    let mut values = lines(text).map(|(_, l)| l);
-    let n: usize = number(
-        values
-            .next()
-            .ok_or_else(|| source_err("empty connection"))?,
-    )?;
-    if n == 0 || n > MAX_POS {
-        return Err(source_err("connection size out of range"));
-    }
-    let mut matrix = Vec::with_capacity(n * n);
-    for value in values {
-        if matrix.len() == n * n {
-            return Err(source_err("connection has extra values"));
+const ROW_HEAD: usize = 13;
+impl Arena {
+    #[allow(clippy::too_many_arguments)]
+    fn push(
+        &mut self,
+        lid: u16,
+        rid: u16,
+        cost: u16,
+        source: u8,
+        line: u32,
+        reading: &str,
+        surface: &str,
+    ) -> Result<(), CoreError> {
+        if reading.len() > u8::MAX as usize || surface.len() > u16::MAX as usize {
+            return Err(source_err("word too long"));
         }
-        matrix.push(number::<u16>(value)?);
+        if line >= 1 << 24 {
+            return Err(err("lattice-limit", "too many lines"));
+        }
+        let at =
+            u32::try_from(self.bytes.len()).map_err(|_| err("lattice-limit", "too many words"))?;
+        self.rows.push(at);
+        for v in [lid, rid, cost] {
+            self.bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        self.bytes.push(source);
+        self.bytes.extend_from_slice(&line.to_le_bytes()[..3]);
+        self.bytes.push(reading.len() as u8);
+        self.bytes
+            .extend_from_slice(&(surface.len() as u16).to_le_bytes());
+        self.bytes.extend_from_slice(reading.as_bytes());
+        self.bytes.extend_from_slice(surface.as_bytes());
+        Ok(())
     }
-    if matrix.len() != n * n {
-        return Err(source_err("connection is incomplete"));
-    }
-    Ok((n, matrix))
-}
-
-fn parse_pos_names(bytes: &[u8], n: usize) -> Result<HashMap<&str, u16>, CoreError> {
-    let mut names = HashMap::new();
-    for (_, line) in lines(text(bytes)?) {
-        let (id, name) = line
-            .split_once(' ')
-            .ok_or_else(|| source_err("invalid pos name line"))?;
-        let id: u16 = number(id)?;
-        if id as usize >= n || name.is_empty() || names.insert(name, id).is_some() {
-            return Err(source_err("invalid or duplicate pos name"));
+    fn row(&self, at: u32) -> Row<'_> {
+        let b = &self.bytes[at as usize..];
+        let u = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
+        let (rl, sl) = (b[10] as usize, u(11) as usize);
+        Row {
+            lid: u(0),
+            rid: u(2),
+            cost: u(4),
+            tag: (u32::from(b[6]) << 24) | u32::from_le_bytes([b[7], b[8], b[9], 0]),
+            reading: &b[ROW_HEAD..ROW_HEAD + rl],
+            surface: &b[ROW_HEAD + rl..ROW_HEAD + rl + sl],
         }
     }
-    Ok(names)
+}
+struct Row<'a> {
+    lid: u16,
+    rid: u16,
+    cost: u16,
+    tag: u32,
+    reading: &'a [u8],
+    surface: &'a [u8],
 }
 
-/// 全ソースを検査して索引を作る。expected_model があれば一致しなければ失敗する。
-pub fn build(sources: &[Source], expected_model: Option<&str>) -> Result<Vec<u8>, CoreError> {
+/// 全ソースを検査して索引を書き出す。expected_model があれば一致しなければ失敗する。
+/// 戻り値はモデル ID。
+pub fn build(
+    sources: &[Source],
+    expected_model: Option<&str>,
+    out: &mut dyn std::io::Write,
+) -> Result<String, CoreError> {
     if sources.is_empty() || sources.len() > MAX_SOURCES {
         return Err(err("lattice-config", "1 to 16 sources are required"));
     }
@@ -168,44 +267,81 @@ pub fn build(sources: &[Source], expected_model: Option<&str>) -> Result<Vec<u8>
     if !sources.iter().any(|s| s.role == Role::Words) {
         return Err(err("lattice-config", "a words source is required"));
     }
-    let model = model_id(connection)?;
+    let mut written = 0u64;
+    let mut emit = |bytes: &[u8]| -> Result<(), CoreError> {
+        written += bytes.len() as u64;
+        out.write_all(bytes)
+            .map_err(|_| err("lattice-output", "index output failed"))
+    };
+
+    // 1. 接続費用表：そのまま書き出す。
+    let mut lines = Lines::new(connection);
+    let n: usize = number(
+        &lines
+            .next_line()?
+            .ok_or_else(|| source_err("empty connection"))?
+            .1,
+    )?;
+    if n == 0 || n > MAX_POS {
+        return Err(source_err("connection size out of range"));
+    }
+    let mut values = 0usize;
+    let mut row = Vec::with_capacity(n * 2);
+    while let Some((_, l)) = lines.next_line()? {
+        if values == n * n {
+            return Err(source_err("connection has extra values"));
+        }
+        row.extend_from_slice(&number::<u16>(&l)?.to_le_bytes());
+        values += 1;
+        if row.len() == n * 2 {
+            emit(&row)?;
+            row.clear();
+        }
+    }
+    if values != n * n {
+        return Err(source_err("connection is incomplete"));
+    }
+    let connection_hash = lines.finish()?;
+    let model = format!("mozc-connection:{}:{n}", sha256::hex(&connection_hash));
     if expected_model.is_some_and(|m| m != model) {
         return Err(err("lattice-model", "connection model does not match"));
     }
-    let (n, matrix) = parse_connection(connection)?;
-    let names = parse_pos_names(pos_names, n)?;
+
+    // 2. 品詞名表。
+    let mut names: HashMap<String, u16> = HashMap::new();
+    let mut lines = Lines::new(pos_names);
+    while let Some((_, l)) = lines.next_line()? {
+        let (id, name) = l
+            .split_once(' ')
+            .ok_or_else(|| source_err("invalid pos name line"))?;
+        let id: u16 = number(id)?;
+        if id as usize >= n || name.is_empty() || names.insert(name.to_string(), id).is_some() {
+            return Err(source_err("invalid or duplicate pos name"));
+        }
+    }
     let unknown = *names
         .get(DEFAULT_LIST_POS)
         .ok_or_else(|| source_err("pos names lack the default noun"))?;
 
-    let texts: Vec<&str> = sources
-        .iter()
-        .map(|s| text(s.bytes))
-        .collect::<Result<_, _>>()?;
-    let mut rows = Vec::new();
+    // 3. 語彙と単語一覧。各ソースの版（SHA-256）も記録する。
+    let mut versions = vec![[0u8; 32]; sources.len()];
+    let mut arena = Arena::default();
     for (index, source) in sources.iter().enumerate() {
-        if source.role != Role::Words {
-            continue;
-        }
-        for (line, l) in lines(texts[index]) {
-            let f: Vec<&str> = l.split('\t').collect();
-            if !(5..=6).contains(&f.len()) || f[0].is_empty() || f[4].is_empty() {
-                return Err(source_err("invalid words line"));
+        let mut lines = Lines::new(source.bytes);
+        if source.role == Role::Words {
+            while let Some((line, l)) = lines.next_line()? {
+                let f: Vec<&str> = l.split('\t').collect();
+                if !(5..=6).contains(&f.len()) || f[0].is_empty() || f[4].is_empty() {
+                    return Err(source_err("invalid words line"));
+                }
+                let (lid, rid): (u16, u16) = (number(f[1])?, number(f[2])?);
+                if lid as usize >= n || rid as usize >= n {
+                    return Err(err("lattice-model", "pos id outside the connection model"));
+                }
+                arena.push(lid, rid, number(f[3])?, index as u8, line, f[0], f[4])?;
             }
-            let (lid, rid): (u16, u16) = (number(f[1])?, number(f[2])?);
-            if lid as usize >= n || rid as usize >= n {
-                return Err(err("lattice-model", "pos id outside the connection model"));
-            }
-            rows.push(Row {
-                source: index as u8,
-                line,
-                reading: offset(texts[index], f[0]),
-                surface: offset(texts[index], f[4]),
-                lid,
-                rid,
-                cost: number(f[3])?,
-            });
         }
+        versions[index] = lines.finish()?;
     }
     for (index, source) in sources.iter().enumerate() {
         let Role::List(decl) = &source.role else {
@@ -214,8 +350,10 @@ pub fn build(sources: &[Source], expected_model: Option<&str>) -> Result<Vec<u8>
         let pos = *names
             .get(decl.pos.as_str())
             .ok_or_else(|| err("lattice-config", "unknown list pos name"))?;
-        let mut costs: Vec<u16> = rows
+        let mut costs: Vec<u16> = arena
+            .rows
             .iter()
+            .map(|&r| arena.row(r))
             .filter(|r| r.lid == pos && r.rid == pos)
             .map(|r| r.cost)
             .collect();
@@ -224,15 +362,12 @@ pub fn build(sources: &[Source], expected_model: Option<&str>) -> Result<Vec<u8>
         }
         costs.sort_unstable();
         let median = u32::from(costs[costs.len() / 2]);
-        let mut seen_header = false;
-        for (line, l) in lines(texts[index]) {
-            if !seen_header {
-                if l != "reading\tsurface\tweight" {
-                    return Err(source_err("list header must be reading, surface, weight"));
-                }
-                seen_header = true;
-                continue;
-            }
+        let mut lines = Lines::new(source.bytes);
+        match lines.next_line()? {
+            Some((_, h)) if h == "reading\tsurface\tweight" => {}
+            _ => return Err(source_err("list header must be reading, surface, weight")),
+        }
+        while let Some((line, l)) = lines.next_line()? {
             let f: Vec<&str> = l.split('\t').collect();
             if f.len() != 3 || f[0].is_empty() || f[1].is_empty() {
                 return Err(source_err("invalid list line"));
@@ -240,122 +375,115 @@ pub fn build(sources: &[Source], expected_model: Option<&str>) -> Result<Vec<u8>
             let weight: u32 = number(f[2])?;
             let lower = u32::from(decl.bonus)
                 .saturating_add(u32::from(decl.per_weight).saturating_mul(weight));
-            rows.push(Row {
-                source: index as u8,
-                line,
-                reading: offset(texts[index], f[0]),
-                surface: offset(texts[index], f[1]),
-                lid: pos,
-                rid: pos,
-                cost: median.saturating_sub(lower) as u16,
-            });
+            let cost = median.saturating_sub(lower) as u16;
+            arena.push(pos, pos, cost, index as u8, line, f[0], f[1])?;
         }
     }
-    let slice =
-        |r: &Row, (a, b): (usize, usize)| -> &[u8] { &texts[r.source as usize].as_bytes()[a..b] };
-    // 安定ソート：同じ読みの中では宣言順・行番号順が残る。
-    rows.sort_by(|a, b| slice(a, a.reading).cmp(slice(b, b.reading)));
 
-    let mut strings: Vec<u8> = Vec::new();
-    let mut interned: HashMap<&[u8], u32> = HashMap::new();
-    let mut readings: Vec<u8> = Vec::new();
-    let mut entries: Vec<u8> = Vec::with_capacity(rows.len() * ENTRY);
-    let (mut count_readings, mut max_chars) = (0u32, 0usize);
-    let mut i = 0;
-    while i < rows.len() {
-        let reading = slice(&rows[i], rows[i].reading);
-        let mut j = i;
-        while j < rows.len() && slice(&rows[j], rows[j].reading) == reading {
-            j += 1;
-        }
-        let count = u16::try_from(j - i)
-            .map_err(|_| err("lattice-limit", "too many words for one reading"))?;
-        max_chars = max_chars.max(std::str::from_utf8(reading).unwrap().chars().count());
-        let off = intern(&mut interned, &mut strings, reading)?;
-        readings.extend_from_slice(&off.to_le_bytes());
-        readings.extend_from_slice(&(reading.len() as u16).to_le_bytes());
-        readings.extend_from_slice(&count.to_le_bytes());
-        readings.extend_from_slice(&(i as u32).to_le_bytes());
-        for r in &rows[i..j] {
-            let surface = slice(r, r.surface);
-            if reading.len() > u16::MAX as usize
-                || surface.len() > u16::MAX as usize
-                || r.line >= 1 << 24
-            {
-                return Err(err("lattice-limit", "word too long or too many lines"));
+    // 4. 読みで並べる（安定ソート：同じ読みの中では宣言順・行番号順が残る）。
+    let mut rows = std::mem::take(&mut arena.rows);
+    rows.sort_by(|&a, &b| arena.row(a).reading.cmp(arena.row(b).reading));
+    let (rows_ref, arena_ref) = (&rows, &arena);
+    let groups = move || {
+        let (rows, arena) = (rows_ref, arena_ref);
+        let mut i = 0;
+        std::iter::from_fn(move || {
+            if i == rows.len() {
+                return None;
             }
-            entries.extend_from_slice(&intern(&mut interned, &mut strings, surface)?.to_le_bytes());
-            entries.extend_from_slice(&(surface.len() as u16).to_le_bytes());
-            entries.extend_from_slice(&r.lid.to_le_bytes());
-            entries.extend_from_slice(&r.rid.to_le_bytes());
-            entries.extend_from_slice(&r.cost.to_le_bytes());
-            entries.extend_from_slice(&((u32::from(r.source) << 24) | r.line).to_le_bytes());
-        }
+            let reading = arena.row(rows[i]).reading;
+            let j = rows[i..]
+                .iter()
+                .position(|&r| arena.row(r).reading != reading)
+                .map_or(rows.len(), |p| i + p);
+            let group = &rows[i..j];
+            i = j;
+            Some(group)
+        })
+    };
+    // 文字列の並び：各読み、続けてその語の表記。3回とも同じ順で数える。
+    let (mut count_readings, mut max_chars) = (0u32, 0usize);
+    let mut text_at = 0u32;
+    let mut entry_at = 0u32;
+    let mut buffer = Vec::with_capacity(READ_CHUNK + 64);
+    for group in groups() {
+        let first = arena.row(group[0]);
+        let count = u16::try_from(group.len())
+            .map_err(|_| err("lattice-limit", "too many words for one reading"))?;
+        max_chars = max_chars.max(std::str::from_utf8(first.reading).unwrap().chars().count());
+        buffer.extend_from_slice(&text_at.to_le_bytes());
+        buffer.extend_from_slice(&(first.reading.len() as u16).to_le_bytes());
+        buffer.extend_from_slice(&count.to_le_bytes());
+        buffer.extend_from_slice(&entry_at.to_le_bytes());
+        let bytes = group
+            .iter()
+            .map(|&r| arena.row(r).surface.len())
+            .sum::<usize>()
+            + first.reading.len();
+        text_at = text_at
+            .checked_add(bytes as u32)
+            .ok_or_else(|| err("lattice-limit", "index too large"))?;
+        entry_at += u32::from(count);
         count_readings += 1;
-        i = j;
+        if buffer.len() >= READ_CHUNK {
+            emit(&buffer)?;
+            buffer.clear();
+        }
     }
-    let mut out = Vec::new();
-    out.extend_from_slice(MAGIC);
+    emit(&buffer)?;
+    buffer.clear();
+    let mut text_at = 0u32;
+    for group in groups() {
+        text_at += arena.row(group[0]).reading.len() as u32;
+        for &r in group {
+            let row = arena.row(r);
+            buffer.extend_from_slice(&text_at.to_le_bytes());
+            buffer.extend_from_slice(&(row.surface.len() as u16).to_le_bytes());
+            buffer.extend_from_slice(&row.lid.to_le_bytes());
+            buffer.extend_from_slice(&row.rid.to_le_bytes());
+            buffer.extend_from_slice(&row.cost.to_le_bytes());
+            buffer.extend_from_slice(&row.tag.to_le_bytes());
+            text_at += row.surface.len() as u32;
+        }
+        if buffer.len() >= READ_CHUNK {
+            emit(&buffer)?;
+            buffer.clear();
+        }
+    }
+    emit(&buffer)?;
+    buffer.clear();
+    for group in groups() {
+        buffer.extend_from_slice(arena.row(group[0]).reading);
+        for &r in group {
+            buffer.extend_from_slice(arena.row(r).surface);
+        }
+        if buffer.len() >= READ_CHUNK {
+            emit(&buffer)?;
+            buffer.clear();
+        }
+    }
+    emit(&buffer)?;
+    for version in &versions {
+        emit(version)?;
+    }
+    let mut trailer = Vec::with_capacity(TRAILER);
+    trailer.extend_from_slice(MAGIC);
     for v in [
         n as u32,
         count_readings,
         rows.len() as u32,
-        strings.len() as u32,
+        text_at,
         max_chars as u32,
         sources.len() as u32,
     ] {
-        out.extend_from_slice(&v.to_le_bytes());
+        trailer.extend_from_slice(&v.to_le_bytes());
     }
-    out.extend_from_slice(&unknown.to_le_bytes());
-    out.extend_from_slice(&[0; 6]);
-    out.extend_from_slice(&sha256::digest(connection));
-    out.resize(HEADER, 0);
-    for source in sources {
-        out.extend_from_slice(&sha256::digest(source.bytes));
-    }
-    for v in matrix {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    out.extend_from_slice(&readings);
-    out.extend_from_slice(&entries);
-    out.extend_from_slice(&strings);
-    Ok(out)
-}
-
-fn intern<'s>(
-    interned: &mut HashMap<&'s [u8], u32>,
-    strings: &mut Vec<u8>,
-    bytes: &'s [u8],
-) -> Result<u32, CoreError> {
-    if let Some(&o) = interned.get(bytes) {
-        return Ok(o);
-    }
-    let o = u32::try_from(strings.len()).map_err(|_| err("lattice-limit", "index too large"))?;
-    strings.extend_from_slice(bytes);
-    interned.insert(bytes, o);
-    Ok(o)
-}
-
-/// 準備済み索引の読取用のビュー。開くときに全体の大きさを検査する。
-pub struct Index<'a> {
-    n: usize,
-    unknown: u16,
-    max_chars: usize,
-    sources: &'a [u8],
-    matrix: &'a [u8],
-    readings: &'a [u8],
-    entries: &'a [u8],
-    strings: &'a [u8],
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Entry<'a> {
-    pub surface: &'a str,
-    pub lid: u16,
-    pub rid: u16,
-    pub cost: u16,
-    pub source: u8,
-    pub line: u32,
+    trailer.extend_from_slice(&unknown.to_le_bytes());
+    trailer.resize(40, 0);
+    trailer.extend_from_slice(&connection_hash);
+    trailer.resize(TRAILER, 0);
+    emit(&trailer)?;
+    Ok(model)
 }
 
 fn u16_at(b: &[u8], o: usize) -> u16 {
@@ -365,98 +493,228 @@ fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
 
+type Readings = HashMap<usize, (Vec<u8>, usize, usize)>;
+
+/// 準備済み索引の読取。開くときに全体の大きさを検査する。
+pub struct Index<'a> {
+    bytes: &'a dyn Bytes,
+    n: usize,
+    unknown: u16,
+    max_chars: usize,
+    readings: u64,
+    count_readings: usize,
+    entries: u64,
+    count_entries: usize,
+    strings: u64,
+    strings_len: u64,
+    sources: u64,
+    count_sources: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Entry {
+    /// 索引の中の語の番号。表記は surface で読む。
+    pub id: usize,
+    pub lid: u16,
+    pub rid: u16,
+    pub cost: u16,
+    pub source: u8,
+    pub line: u32,
+}
+
 impl<'a> Index<'a> {
-    pub fn open(bytes: &'a [u8]) -> Result<Self, CoreError> {
-        if bytes.len() < HEADER || &bytes[..8] != MAGIC {
+    pub fn open(bytes: &'a dyn Bytes) -> Result<Self, CoreError> {
+        let total = bytes.len();
+        if total < TRAILER as u64 {
             return Err(invalid());
         }
-        let field = |i: usize| u32_at(bytes, 8 + i * 4) as usize;
+        let t = bytes.read(total - TRAILER as u64, TRAILER)?;
+        if &t[..8] != MAGIC {
+            return Err(invalid());
+        }
+        let field = |i: usize| u32_at(&t, 8 + i * 4) as usize;
         let (n, readings, entries, strings, max_chars, sources) =
             (field(0), field(1), field(2), field(3), field(4), field(5));
-        if n == 0 || n > MAX_POS || sources == 0 || sources > MAX_SOURCES {
+        let unknown = u16_at(&t, 32);
+        if n == 0 || n > MAX_POS || sources == 0 || sources > MAX_SOURCES || unknown as usize >= n {
             return Err(invalid());
         }
-        let mut at = HEADER;
-        let mut take = |len: usize| -> Result<&'a [u8], CoreError> {
-            let end = at
-                .checked_add(len)
-                .filter(|e| *e <= bytes.len())
-                .ok_or_else(invalid)?;
-            let part = &bytes[at..end];
-            at = end;
-            Ok(part)
+        let mut at = 0u64;
+        let mut take = |len: u64| {
+            let start = at;
+            at += len;
+            start
         };
         let index = Self {
+            bytes,
             n,
-            unknown: u16_at(bytes, 32),
+            unknown,
             max_chars,
-            sources: take(sources * 32)?,
-            matrix: take(n * n * 2)?,
-            readings: take(readings * READING)?,
-            entries: take(entries * ENTRY)?,
-            strings: take(strings)?,
+            readings: {
+                take((n * n * 2) as u64);
+                take((readings * READING) as u64)
+            },
+            count_readings: readings,
+            entries: take((entries * ENTRY) as u64),
+            count_entries: entries,
+            strings: take(strings as u64),
+            strings_len: strings as u64,
+            sources: take((sources * 32) as u64),
+            count_sources: sources,
         };
-        if at != bytes.len() || index.unknown as usize >= n {
+        if at + TRAILER as u64 != total {
             return Err(invalid());
         }
         Ok(index)
     }
-    pub fn source_version(&self, source: u8) -> Option<&'a [u8]> {
-        self.sources
-            .get(source as usize * 32..source as usize * 32 + 32)
+    pub fn source_version(&self, source: u8) -> Result<Vec<u8>, CoreError> {
+        if source as usize >= self.count_sources {
+            return Err(invalid());
+        }
+        Ok(self
+            .bytes
+            .read(self.sources + u64::from(source) * 32, 32)?
+            .into_owned())
     }
-    fn connection(&self, rid: u16, lid: u16) -> u32 {
-        u32::from(u16_at(
-            self.matrix,
-            (rid as usize * self.n + lid as usize) * 2,
-        ))
+    /// 左の語の rid から、各 lid への接続費用（1行まとめて読む）。
+    fn connection_row(&self, rid: u16) -> Result<Vec<u16>, CoreError> {
+        let row = self
+            .bytes
+            .read(rid as u64 * self.n as u64 * 2, self.n * 2)?;
+        Ok(row
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect())
     }
-    fn string(&self, off: u32, len: u16) -> Result<&'a [u8], CoreError> {
-        let (a, b) = (off as usize, off as usize + len as usize);
-        self.strings.get(a..b).ok_or_else(invalid)
+    fn reading(&self, i: usize) -> Result<(Vec<u8>, usize, usize), CoreError> {
+        let r = self
+            .bytes
+            .read(self.readings + (i * READING) as u64, READING)?;
+        let (off, len) = (u64::from(u32_at(&r, 0)), u64::from(u16_at(&r, 4)));
+        if off + len > self.strings_len {
+            return Err(invalid());
+        }
+        let text = self
+            .bytes
+            .read(self.strings + off, len as usize)?
+            .into_owned();
+        let first = u32_at(&r, 8) as usize;
+        let end = first + u16_at(&r, 6) as usize;
+        if end > self.count_entries {
+            return Err(invalid());
+        }
+        Ok((text, first, end))
     }
-    /// 読みと完全に一致する語の範囲。
-    pub fn lookup(&self, reading: &[u8]) -> Result<std::ops::Range<usize>, CoreError> {
-        let (mut lo, mut hi) = (0, self.readings.len() / READING);
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            let r = mid * READING;
-            let key = self.string(u32_at(self.readings, r), u16_at(self.readings, r + 4))?;
-            match key.cmp(reading) {
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => {
-                    let first = u32_at(self.readings, r + 8) as usize;
-                    let end = first + u16_at(self.readings, r + 6) as usize;
-                    if end > self.entries.len() / ENTRY {
-                        return Err(invalid());
-                    }
-                    return Ok(first..end);
+    fn cached<'c>(
+        &self,
+        cache: &'c mut Readings,
+        i: usize,
+    ) -> Result<&'c (Vec<u8>, usize, usize), CoreError> {
+        Ok(match cache.entry(i) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => e.insert(self.reading(i)?),
+        })
+    }
+    /// range の中で、読みの先頭が prefix と同じものの範囲。
+    fn narrow(
+        &self,
+        cache: &mut Readings,
+        range: std::ops::Range<usize>,
+        prefix: &[u8],
+    ) -> Result<std::ops::Range<usize>, CoreError> {
+        let mut cmp = |i: usize| -> Result<Ordering, CoreError> {
+            let (text, _, _) = self.cached(cache, i)?;
+            let head = &text[..text.len().min(prefix.len())];
+            Ok(head.cmp(prefix))
+        };
+        let mut bound = |lo: usize, hi: usize, upper: bool| -> Result<usize, CoreError> {
+            let (mut lo, mut hi) = (lo, hi);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                let o = cmp(mid)?;
+                if o == Ordering::Less || (upper && o == Ordering::Equal) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
                 }
             }
-        }
-        Ok(0..0)
+            Ok(lo)
+        };
+        let start = bound(range.start, range.end, false)?;
+        let end = bound(start, range.end, true)?;
+        Ok(start..end)
     }
-    pub fn entry(&self, i: usize) -> Result<Entry<'a>, CoreError> {
-        let e = self
-            .entries
-            .get(i * ENTRY..i * ENTRY + ENTRY)
-            .ok_or_else(invalid)?;
+    fn entry_bytes(&self, i: usize) -> Result<Cow<'_, [u8]>, CoreError> {
+        if i >= self.count_entries {
+            return Err(invalid());
+        }
+        self.bytes.read(self.entries + (i * ENTRY) as u64, ENTRY)
+    }
+    pub fn surface(&self, i: usize) -> Result<String, CoreError> {
+        let e = self.entry_bytes(i)?;
+        let (off, len) = (u64::from(u32_at(&e, 0)), u64::from(u16_at(&e, 4)));
+        if off + len > self.strings_len {
+            return Err(invalid());
+        }
+        String::from_utf8(
+            self.bytes
+                .read(self.strings + off, len as usize)?
+                .into_owned(),
+        )
+        .map_err(|_| invalid())
+    }
+    pub fn entry(&self, i: usize) -> Result<Entry, CoreError> {
+        let e = self.entry_bytes(i)?;
+        self.decode(i, &e)
+    }
+    fn decode(&self, i: usize, e: &[u8]) -> Result<Entry, CoreError> {
         let (lid, rid) = (u16_at(e, 6), u16_at(e, 8));
         if lid as usize >= self.n || rid as usize >= self.n {
             return Err(invalid());
         }
-        let surface =
-            std::str::from_utf8(self.string(u32_at(e, 0), u16_at(e, 4))?).map_err(|_| invalid())?;
         let tag = u32_at(e, 12);
         Ok(Entry {
-            surface,
+            id: i,
             lid,
             rid,
             cost: u16_at(e, 10),
             source: (tag >> 24) as u8,
             line: tag & 0x00ff_ffff,
         })
+    }
+    /// 入力の start 文字目から始まり、読みが入力の接頭辞になる語（長さの短い順）。
+    fn words_from(
+        &self,
+        cache: &mut Readings,
+        input: &str,
+        starts: &[usize],
+        start: usize,
+    ) -> Result<Vec<(usize, Entry)>, CoreError> {
+        let mut out = Vec::new();
+        let mut range = 0..self.count_readings;
+        let last = (starts.len() - 1).min(start + self.max_chars);
+        for end in start + 1..=last {
+            let prefix = &input.as_bytes()[starts[start]..starts[end]];
+            range = self.narrow(cache, range, prefix)?;
+            if range.is_empty() {
+                break;
+            }
+            let (text, first, stop) = self.cached(cache, range.start)?.clone();
+            if text == prefix {
+                if out.len() + (stop - first) > MAX_WORDS_PER_POSITION {
+                    return Err(err("lattice-limit", "too many words at one position"));
+                }
+                // 同じ読みの語は並んでいるので、1回でまとめて読む。
+                let group = self.bytes.read(
+                    self.entries + (first * ENTRY) as u64,
+                    (stop - first) * ENTRY,
+                )?;
+                for (k, e) in group.chunks_exact(ENTRY).enumerate() {
+                    out.push((end, self.decode(first + k, e)?));
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -476,23 +734,32 @@ pub struct Candidate {
     pub segments: Vec<Segment>,
 }
 
-struct Lattice<'a> {
+struct Lattice {
     start: usize,
     end: usize,
     lid: u16,
     rid: u16,
     cost: u32,
-    entry: Option<Entry<'a>>,
+    entry: Option<Entry>,
 }
 
 /// 読みを最大 max 文の候補に変換する。費用の小さい順で、表記が同じものは除く。
 pub fn convert(index: &Index, input: &str, max: usize) -> Result<Vec<Candidate>, CoreError> {
-    let chars: Vec<(usize, char)> = input.char_indices().collect();
-    let len = chars.len();
+    let mut starts: Vec<usize> = input.char_indices().map(|c| c.0).collect();
+    let len = starts.len();
     if len == 0 || len > MAX_INPUT_CHARS {
         return Err(err("lattice-limit", "input must be 1 to 64 characters"));
     }
-    let byte = |i: usize| chars.get(i).map_or(input.len(), |c| c.0);
+    starts.push(input.len());
+    let mut cache = Readings::new();
+    let mut rows: HashMap<u16, Vec<u16>> = HashMap::new();
+    let mut connection = |rid: u16, lid: u16| -> Result<u32, CoreError> {
+        let row = match rows.entry(rid) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => e.insert(index.connection_row(rid)?),
+        };
+        Ok(u32::from(row[lid as usize]))
+    };
     let mut nodes = vec![Lattice {
         start: 0,
         end: 0,
@@ -505,26 +772,15 @@ pub fn convert(index: &Index, input: &str, max: usize) -> Result<Vec<Candidate>,
     let mut ending: Vec<Vec<usize>> = vec![Vec::new(); len + 1];
     ending[0].push(0);
     for i in 0..len {
-        if ending[i].is_empty() {
-            continue;
-        }
-        let mut words = 0;
-        for l in 1..=index.max_chars.min(len - i) {
-            for e in index.lookup(&input.as_bytes()[byte(i)..byte(i + l)])? {
-                words += 1;
-                if words > MAX_WORDS_PER_POSITION {
-                    return Err(err("lattice-limit", "too many words at one position"));
-                }
-                let entry = index.entry(e)?;
-                nodes.push(Lattice {
-                    start: i,
-                    end: i + l,
-                    lid: entry.lid,
-                    rid: entry.rid,
-                    cost: u32::from(entry.cost),
-                    entry: Some(entry),
-                });
-            }
+        for (end, entry) in index.words_from(&mut cache, input, &starts, i)? {
+            nodes.push(Lattice {
+                start: i,
+                end,
+                lid: entry.lid,
+                rid: entry.rid,
+                cost: u32::from(entry.cost),
+                entry: Some(entry),
+            });
         }
         let u = index.unknown;
         nodes.push(Lattice {
@@ -539,14 +795,12 @@ pub fn convert(index: &Index, input: &str, max: usize) -> Result<Vec<Candidate>,
             return Err(err("lattice-limit", "lattice exceeds node limit"));
         }
         for id in best.len()..nodes.len() {
-            let node = &nodes[id];
-            let total = ending[i]
-                .iter()
-                .map(|&p| best[p] + index.connection(nodes[p].rid, node.lid))
-                .min()
-                .unwrap();
-            best.push(total + node.cost);
-            ending[node.end].push(id);
+            let mut total = u32::MAX;
+            for &p in &ending[i] {
+                total = total.min(best[p] + connection(nodes[p].rid, nodes[id].lid)?);
+            }
+            best.push(total + nodes[id].cost);
+            ending[nodes[id].end].push(id);
         }
     }
     // 後ろから A*：前向きの最良費用が正確な見積りなので、取り出す順が費用の順になる。
@@ -558,7 +812,7 @@ pub fn convert(index: &Index, input: &str, max: usize) -> Result<Vec<Candidate>,
     let mut states: Vec<State> = Vec::new();
     let mut heap = BinaryHeap::new();
     for &n in &ending[len] {
-        let rest = index.connection(nodes[n].rid, 0);
+        let rest = connection(nodes[n].rid, 0)?;
         states.push(State {
             node: n,
             rest,
@@ -580,11 +834,11 @@ pub fn convert(index: &Index, input: &str, max: usize) -> Result<Vec<Candidate>,
                 segments.push(Segment {
                     start: n.start,
                     end: n.end,
-                    surface: n.entry.map_or_else(
-                        || input[byte(n.start)..byte(n.end)].to_string(),
-                        |e| e.surface.to_string(),
-                    ),
-                    source: n.entry.map(|e| (e.source, e.line)),
+                    surface: match n.entry {
+                        Some(e) => index.surface(e.id)?,
+                        None => input[starts[n.start]..starts[n.end]].to_string(),
+                    },
+                    source: n.entry.as_ref().map(|e| (e.source, e.line)),
                 });
                 cur = states[c].next;
             }
@@ -598,12 +852,12 @@ pub fn convert(index: &Index, input: &str, max: usize) -> Result<Vec<Candidate>,
             }
             continue;
         }
-        let n = &nodes[node];
-        for &p in &ending[n.start] {
+        let (start, lid, cost) = (nodes[node].start, nodes[node].lid, nodes[node].cost);
+        for &p in &ending[start] {
             if states.len() >= MAX_SEARCH_STATES {
                 break;
             }
-            let rest = states[s].rest + n.cost + index.connection(nodes[p].rid, n.lid);
+            let rest = states[s].rest + cost + connection(nodes[p].rid, lid)?;
             states.push(State {
                 node: p,
                 rest,
