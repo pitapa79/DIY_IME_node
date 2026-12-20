@@ -34,6 +34,7 @@ pub mod dictionary_artifact_guest;
 /// 接続モデル付き辞書の格子探索（本体 #424）。register_nodes には入れず、
 /// 独立ゲスト wasm/dictionary-lattice からだけ使う。
 /// （src/nodes/mod.rs は移行元と同じであることを検査しているので、ここで宣言する。）
+#[cfg(any(feature = "dictionary-lattice", test))]
 #[path = "nodes/dictionary_lattice/mod.rs"]
 pub mod dictionary_lattice;
 #[cfg(feature = "dictionary-lattice")]
