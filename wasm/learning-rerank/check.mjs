@@ -24,5 +24,10 @@ assert.deepEqual(learned.data.out.packet.root.options,[row('校章',91),row('交
 assert.deepEqual(run({candidates,learned:{state:'noOutput'}}).data.out,candidates);
 assert.deepEqual(run({candidates,learned:data(row('香水',5))}).data.out,candidates);
 assert.equal(run({learned:data(row('a',1))}).ok,false);
+// #419：抑制は学習より強く、重みは学習より先。
+const plain = (text) => ({value:{type:'text',text}});
+const adjusted = run({candidates,learned:data(row('校章',1)),weights:data(row('高尚',3)),suppressed:data(plain('交渉'))});
+assert.equal(adjusted.ok,true,JSON.stringify(adjusted));
+assert.deepEqual(adjusted.data.out.packet.root.options,[row('高尚',92),row('校章',91)]);
 assert.equal(call({method:'execute',inputs:{candidates},config:{boost:1}}).ok,false);
 console.log('Wasm learning rerank OK');

@@ -840,6 +840,362 @@
         "status": "error",
         "code": "invalid-config"
       }
+    },
+    {
+      "id": "suppressed-never-returns-even-when-learned",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "降水"
+                  },
+                  "score": 90
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "洪水"
+                  },
+                  "score": 90
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "硬水"
+                  },
+                  "score": 60
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "香水"
+                  },
+                  "score": 30
+                }
+              ]
+            }
+          }
+        },
+        "learned": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "洪水"
+                  },
+                  "score": 5
+                }
+              ]
+            }
+          }
+        },
+        "suppressed": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "洪水"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "data",
+        "packet": {
+          "version": 1,
+          "root": {
+            "type": "choice",
+            "options": [
+              {
+                "value": {
+                  "type": "text",
+                  "text": "降水"
+                },
+                "score": 90
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "硬水"
+                },
+                "score": 60
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "香水"
+                },
+                "score": 30
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "weight-beats-learning-and-negative-goes-last",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "降水"
+                  },
+                  "score": 90
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "洪水"
+                  },
+                  "score": 90
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "硬水"
+                  },
+                  "score": 60
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "香水"
+                  },
+                  "score": 30
+                }
+              ]
+            }
+          }
+        },
+        "learned": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "洪水"
+                  },
+                  "score": 5
+                }
+              ]
+            }
+          }
+        },
+        "weights": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "香水"
+                  },
+                  "score": 10
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "降水"
+                  },
+                  "score": -3
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "data",
+        "packet": {
+          "version": 1,
+          "root": {
+            "type": "choice",
+            "options": [
+              {
+                "value": {
+                  "type": "text",
+                  "text": "香水"
+                },
+                "score": 92
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "洪水"
+                },
+                "score": 91
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "硬水"
+                },
+                "score": 60
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "降水"
+                },
+                "score": 29
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "zero-weights-keep-learning-scores",
+      "inputs": {
+        "candidates": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "降水"
+                  },
+                  "score": 90
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "洪水"
+                  },
+                  "score": 90
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "硬水"
+                  },
+                  "score": 60
+                },
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "香水"
+                  },
+                  "score": 30
+                }
+              ]
+            }
+          }
+        },
+        "learned": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "硬水"
+                  },
+                  "score": 2
+                }
+              ]
+            }
+          }
+        },
+        "weights": {
+          "status": "data",
+          "packet": {
+            "version": 1,
+            "root": {
+              "type": "choice",
+              "options": [
+                {
+                  "value": {
+                    "type": "text",
+                    "text": "香水"
+                  },
+                  "score": 0
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "status": "data",
+        "packet": {
+          "version": 1,
+          "root": {
+            "type": "choice",
+            "options": [
+              {
+                "value": {
+                  "type": "text",
+                  "text": "硬水"
+                },
+                "score": 92
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "降水"
+                },
+                "score": 90
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "洪水"
+                },
+                "score": 90
+              },
+              {
+                "value": {
+                  "type": "text",
+                  "text": "香水"
+                },
+                "score": 30
+              }
+            ]
+          }
+        }
+      }
     }
   ]
 }

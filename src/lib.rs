@@ -31,6 +31,15 @@ pub mod guest;
 #[cfg(feature = "dictionary-artifact")]
 pub mod dictionary_artifact_guest;
 
+/// 接続モデル付き辞書の格子探索（本体 #424）。register_nodes には入れず、
+/// 独立ゲスト wasm/dictionary-lattice からだけ使う。
+/// （src/nodes/mod.rs は移行元と同じであることを検査しているので、ここで宣言する。）
+#[cfg(any(feature = "dictionary-lattice", test))]
+#[path = "nodes/dictionary_lattice/mod.rs"]
+pub mod dictionary_lattice;
+#[cfg(feature = "dictionary-lattice")]
+pub mod dictionary_lattice_guest;
+
 /// 学習による並べ替え（本体 #416）。独立ゲスト wasm/learning-rerank で配布し、
 /// register_nodes には入れない。既定の種類別ビルドや他のサービスノードの Wasm を
 /// 変えないよう、専用の機能 learning-rerank と開発用 opt-in-nodes でだけ作る。
