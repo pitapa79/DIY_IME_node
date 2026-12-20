@@ -251,4 +251,38 @@ fn mozc_evaluation_exact_match() {
         reads.get() / cases
     );
     assert!(exact >= 440, "exact {exact}");
+
+    // 4 KiB 窓：変換ごとに空から（Host は呼出しごとに新しい Store なので通常はこちら）と、
+    // 変換をまたいで保持した場合（16 MiB まで、参考）。
+    for (label, keep) in [("cold", false), ("warm 16MiB", true)] {
+        let mut warm = WindowCache::new(&bytes, 4096, 16 << 20);
+        let (mut total, mut most, mut cases) = (0, 0, 0);
+        let mut times = Vec::new();
+        for line in eval.lines().skip(1) {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.len() < 5 || f[0] != "OK:" {
+                continue;
+            }
+            let mut fresh = WindowCache::new(&bytes, 4096, 16 << 20);
+            let cache = if keep { &mut warm } else { &mut fresh };
+            let before = cache.fetches();
+            let t = std::time::Instant::now();
+            let index = Index::open(&*cache).unwrap();
+            let out = convert(&index, f[1], 16).unwrap();
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+            assert!(!out.is_empty());
+            let n = cache.fetches() - before;
+            total += n;
+            most = most.max(n);
+            cases += 1;
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let q = |p: f64| times[((times.len() - 1) as f64 * p) as usize];
+        eprintln!(
+            "{label}: fetches/case avg {} max {most}; ms p50 {:.3} p99 {:.3}",
+            total / cases,
+            q(0.5),
+            q(0.99)
+        );
+    }
 }

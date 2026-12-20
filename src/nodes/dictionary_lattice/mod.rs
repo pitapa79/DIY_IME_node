@@ -74,6 +74,78 @@ impl Bytes for Vec<u8> {
     }
 }
 
+/// 範囲読取を固定長の窓に揃えて覚えておく。1回の変換の中で同じ所を何度も
+/// 読む（二分探索の上の方、接続費用の行）ので、Host への読取が約半分になる。
+/// 上限を超えたら一番古く使った窓を捨てる。
+pub struct WindowCache<'a> {
+    inner: &'a dyn Bytes,
+    window: usize,
+    max_windows: usize,
+    windows: std::cell::RefCell<HashMap<u64, (std::rc::Rc<[u8]>, u64)>>,
+    clock: std::cell::Cell<u64>,
+    fetches: std::cell::Cell<usize>,
+}
+impl<'a> WindowCache<'a> {
+    pub fn new(inner: &'a dyn Bytes, window: usize, max_bytes: usize) -> Self {
+        Self {
+            inner,
+            window,
+            max_windows: (max_bytes / window).max(1),
+            windows: Default::default(),
+            clock: Default::default(),
+            fetches: Default::default(),
+        }
+    }
+    /// Host へ読みに行った回数。
+    pub fn fetches(&self) -> usize {
+        self.fetches.get()
+    }
+    pub fn retarget(&mut self, inner: &'a dyn Bytes) {
+        self.inner = inner;
+    }
+    fn get(&self, index: u64) -> Result<std::rc::Rc<[u8]>, CoreError> {
+        let tick = self.clock.get() + 1;
+        self.clock.set(tick);
+        let mut windows = self.windows.borrow_mut();
+        if let Some(w) = windows.get_mut(&index) {
+            w.1 = tick;
+            return Ok(w.0.clone());
+        }
+        if windows.len() >= self.max_windows {
+            let oldest = *windows.iter().min_by_key(|(_, w)| w.1).unwrap().0;
+            windows.remove(&oldest);
+        }
+        let start = index * self.window as u64;
+        let length = (self.inner.len() - start).min(self.window as u64) as usize;
+        let bytes: std::rc::Rc<[u8]> = self.inner.read(start, length)?.into_owned().into();
+        self.fetches.set(self.fetches.get() + 1);
+        windows.insert(index, (bytes.clone(), tick));
+        Ok(bytes)
+    }
+}
+impl Bytes for WindowCache<'_> {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+    fn read(&self, offset: u64, length: usize) -> Result<Cow<'_, [u8]>, CoreError> {
+        let end = offset
+            .checked_add(length as u64)
+            .filter(|e| *e <= self.len())
+            .ok_or_else(invalid)?;
+        let w = self.window as u64;
+        let mut out = Vec::with_capacity(length);
+        let mut at = offset;
+        while at < end {
+            let bytes = self.get(at / w)?;
+            let from = (at % w) as usize;
+            let to = ((end - (at - at % w)).min(w)) as usize;
+            out.extend_from_slice(bytes.get(from..to).ok_or_else(invalid)?);
+            at += (to - from) as u64;
+        }
+        Ok(Cow::Owned(out))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListDecl {
     /// id.def の品詞名。既定は「名詞,一般」。
