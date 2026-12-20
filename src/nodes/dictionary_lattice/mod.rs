@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 
+pub mod config;
 pub mod sha256;
 
 pub const FORMAT: &str = "dictionary-lattice-index";
@@ -280,6 +281,21 @@ impl Arena {
         }
         let at =
             u32::try_from(self.bytes.len()).map_err(|_| err("lattice-limit", "too many words"))?;
+        // 倍々に増やすと、移す間に古い領域と新しい領域が並んで Wasm の上限
+        // （128 MiB）を超える。最初に見込みで確保し、足りないときも少しずつ増やす。
+        let need = ROW_HEAD + reading.len() + surface.len();
+        if self.bytes.capacity() - self.bytes.len() < need {
+            let more = need.max(self.bytes.capacity() / 16);
+            self.bytes
+                .try_reserve_exact(more)
+                .map_err(|_| err("lattice-limit", "not enough memory for the words"))?;
+        }
+        if self.rows.capacity() == self.rows.len() {
+            let more = (self.rows.capacity() / 16).max(1024);
+            self.rows
+                .try_reserve_exact(more)
+                .map_err(|_| err("lattice-limit", "not enough memory for the words"))?;
+        }
         self.rows.push(at);
         for v in [lid, rid, cost] {
             self.bytes.extend_from_slice(&v.to_le_bytes());
@@ -400,6 +416,19 @@ pub fn build(
     // 3. 語彙と単語一覧。各ソースの版（SHA-256）も記録する。
     let mut versions = vec![[0u8; 32]; sources.len()];
     let mut arena = Arena::default();
+    // Mozc の行は「読み・3つの数・表記」で、索引の行（13 バイト＋読み＋表記）とほぼ
+    // 同じ大きさになる。ソースの合計から見込んで先に確保する。
+    let text: u64 = sources
+        .iter()
+        .filter(|s| matches!(s.role, Role::Words | Role::List(_)))
+        .map(|s| s.bytes.len())
+        .sum();
+    let text = usize::try_from(text).map_err(|_| err("lattice-limit", "sources too large"))?;
+    arena
+        .bytes
+        .try_reserve_exact(text + text / 32)
+        .and_then(|_| arena.rows.try_reserve_exact(text / 32))
+        .map_err(|_| err("lattice-limit", "not enough memory for the words"))?;
     for (index, source) in sources.iter().enumerate() {
         let mut lines = Lines::new(source.bytes);
         if source.role == Role::Words {

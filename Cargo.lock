@@ -57,6 +57,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "diyime2-dictionary-lattice-guest"
+version = "0.1.0"
+dependencies = [
+ "diy-ime2-nodes",
+]
+
+[[package]]
 name = "diyime2-zenzai-convert-guest"
 version = "0.1.0"
 dependencies = [

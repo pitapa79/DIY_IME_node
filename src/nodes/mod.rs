@@ -5,8 +5,6 @@ pub mod stringify;
 
 /// 完全一致辞書Nodeと純粋API。形式はこのNode固有。
 pub mod dictionary_exact;
-/// 接続モデル付き辞書の格子探索（未登録。companion guest から使う）。
-pub mod dictionary_lattice;
 
 pub mod character_filter;
 pub mod choice_deduplicate;
