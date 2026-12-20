@@ -77,11 +77,13 @@ impl Bytes for Vec<u8> {
 /// 範囲読取を固定長の窓に揃えて覚えておく。1回の変換の中で同じ所を何度も
 /// 読む（二分探索の上の方、接続費用の行）ので、Host への読取が約半分になる。
 /// 上限を超えたら一番古く使った窓を捨てる。
+/// 窓の番号 → （中身, 最後に使った時刻）。
+type Windows = HashMap<u64, (std::rc::Rc<[u8]>, u64)>;
 pub struct WindowCache<'a> {
     inner: &'a dyn Bytes,
     window: usize,
     max_windows: usize,
-    windows: std::cell::RefCell<HashMap<u64, (std::rc::Rc<[u8]>, u64)>>,
+    windows: std::cell::RefCell<Windows>,
     clock: std::cell::Cell<u64>,
     fetches: std::cell::Cell<usize>,
 }
