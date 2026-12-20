@@ -1646,8 +1646,8 @@
       "sourceBlob": "03873573c76a17e644fadf2ad443f49064d144aa",
       "path": "Cargo.lock",
       "change": "adapted",
-      "blob": "8f237cc59acd60b27292bea01cd6ee4d7bf09a16",
-      "reason": "Issue #7 adds Windows-only dev probe dependencies windows-sys 0.59.0/windows-targets 0.52.6; original source identity and all SDK/Node/fixture bytes are preserved. Public Node #2 adds two path packages without changing third-party versions. Node #140 adds the path package diyime2-zenzai-convert-guest without changing third-party versions. Node #149 adds the path package dictionary-exact-merge without changing third-party versions. Node #175 adds the path package learning-rerank without changing third-party versions."
+      "blob": "9ed0f81ba95bb4b388f646c94e50108287a297fc",
+      "reason": "Issue #7 adds Windows-only dev probe dependencies windows-sys 0.59.0/windows-targets 0.52.6; original source identity and all SDK/Node/fixture bytes are preserved. Public Node #2 adds two path packages without changing third-party versions. Node #140 adds the path package diyime2-zenzai-convert-guest without changing third-party versions. Node #149 adds the path package dictionary-exact-merge without changing third-party versions. Node #175 adds the path package learning-rerank without changing third-party versions. Node #179 adds the path package dictionary-lattice without changing third-party versions."
     },
     {
       "sourcePath": "docs/node-migration-inventory.json",
