@@ -19,6 +19,7 @@ import { parseArgs } from 'node:util';
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const ledgerPath = join(root, 'releases', 'node-releases.json');
+export const companionLedgerPath = join(root, 'releases', 'companions.json');
 export const INITIAL_VERSION = '0.2.0';
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const SEMVER = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
@@ -32,6 +33,13 @@ export const SERVICE_CRATES = {
   },
   'experimental.learning-rerank': {
     package: 'learning-rerank', wasm: 'learning_rerank.wasm', capabilities: [],
+  },
+  // The package holds the module that searches a prepared index. Its companion
+  // builds that index; the Host pins both by SHA-256 (DIY_IME #424).
+  'text.dictionary-lattice': {
+    package: 'diyime2-dictionary-lattice-guest', wasm: 'diyime2_dictionary_lattice_guest.wasm',
+    capabilities: [{ id: 'dictionary.read', binding: 'lattice' }],
+    companion: { file: 'lattice-dictionary-producer.wasm', features: ['producer'] },
   },
   'text.zenzai-convert': {
     package: 'diyime2-zenzai-convert-guest', wasm: 'diyime2_zenzai_convert_guest.wasm',
@@ -69,6 +77,12 @@ export function encodeLedger(ledger) {
   return JSON.stringify({ formatVersion: 1, releases }, null, 1) + '\n';
 }
 
+export function encodeCompanions(companions) {
+  return JSON.stringify({ formatVersion: 1, companions: companions.map((c) => ({
+    kind: c.kind, file: c.file, sha256: c.sha256, bytes: c.bytes,
+  })) }, null, 1) + '\n';
+}
+
 export function bumpPatch(version) {
   const [, major, minor, patch] = version.match(SEMVER);
   return `${major}.${minor}.${Number(patch) + 1}`;
@@ -103,9 +117,10 @@ function registryPath() {
 }
 
 // Build one kind into `modules/<kind>.wasm` from the source tree at `source`.
-export function buildKind(source, target, kind, features, modules) {
+export function buildKind(source, target, kind, features, modules, companion = null) {
   const service = SERVICE_CRATES[kind];
   assert(!service || !features.length, `${kind}: a service crate takes no features`);
+  if (companion) features = companion.features;
   // `cargo rustc` gives the cfg to this crate only, so dependencies stay shared
   // between kinds and the default build (no cfg) is untouched.
   run('cargo', ['rustc', '--locked', '--release', '--lib', '--target', 'wasm32-unknown-unknown',
@@ -124,8 +139,16 @@ export function buildKind(source, target, kind, features, modules) {
       assert(!text.includes(form.toLowerCase()), `${kind}: module contains an unremapped build path`);
     }
   }
-  writeFileSync(join(modules, `${kind}.wasm`), module, { flag: 'wx' });
+  writeFileSync(join(modules, companion?.file ?? `${kind}.wasm`), module, { flag: 'wx' });
   return { kind, features, moduleSha256: sha(module), moduleBytes: module.length };
+}
+
+// Modules that prepare data for a released kind. They are not packages.
+function buildCompanions(target, kinds, output) {
+  return Object.entries(SERVICE_CRATES).filter(([kind, s]) => s.companion && kinds.includes(kind)).map(([kind, s]) => {
+    const built = buildKind(root, target, kind, [], output, s.companion);
+    return { kind, file: s.companion.file, sha256: built.moduleSha256, bytes: built.moduleBytes };
+  });
 }
 
 // Ask the actual module: its own kind answers with the packaged definition and
@@ -253,6 +276,9 @@ function main(argv) {
   const started = Date.now();
   const built = wanted.map(({ kind, features }) => buildKind(root, target, kind, features, modules))
     .sort((a, b) => (a.kind < b.kind ? -1 : 1));
+  const companionModules = join(work, 'companions');
+  mkdirSync(companionModules);
+  const companions = buildCompanions(target, wanted.map((w) => w.kind), companionModules);
   const buildSeconds = Math.round((Date.now() - started) / 1000);
 
   if (update) {
@@ -271,6 +297,7 @@ function main(argv) {
     readLedger(next);
     mkdirSync(dirname(ledgerPath), { recursive: true });
     writeFileSync(ledgerPath, next);
+    writeFileSync(companionLedgerPath, encodeCompanions(companions));
     console.log(JSON.stringify({ updated: ledgerPath, changes: plan.changes, removed: plan.removed, buildSeconds }, null, 1));
     rmSync(work, { recursive: true, force: true });
     return;
@@ -287,6 +314,8 @@ function main(argv) {
     throw Error(`modules differ from releases/node-releases.json: ${changed.map((c) => c.kind).join(', ')}\n` +
       'Run node scripts/build-node-releases.mjs --update-ledger and commit the reviewed ledger.');
   }
+  assert.equal(readFileSync(companionLedgerPath, 'utf8').replaceAll('\r\n', '\n'), encodeCompanions(companions),
+    'companion modules differ from releases/companions.json');
   const index = produce(producer, ledgerPath, modules, commit, output);
   assert.equal(index.formatVersion, 2);
   assert.equal(index.source.commit, commit);
@@ -318,6 +347,8 @@ function main(argv) {
   }
   assert.equal(dictionary, 1);
   assert.equal(readdirSync(output).length, ledger.releases.length + 1, 'unexpected output files');
+  mkdirSync(output + '.companions');
+  for (const { file } of companions) copyFileSync(join(companionModules, file), join(output + '.companions', file));
   const isolation = values['isolation-test'] ? isolationTest(commit, work, ledger) : null;
   const receipt = {
     formatVersion: 1, sourceRepository: 'pitapa79/DIY_IME_node', sourceCommit: commit,
@@ -325,7 +356,7 @@ function main(argv) {
     pathRemapping: ['workspace=source', 'cargo-registry=registry'], selection: 'cargo rustc --cfg diyime_select --cfg diyime_kind',
     releaseLedgerSha256: sha(ledgerBytes), indexSha256: sha(readFileSync(join(output, 'node-release-index.json'))),
     producerSha256: sha(readFileSync(producer)), runtimeDllSha256: sha(readFileSync(dll)),
-    packages: ledger.releases.length, actualDefinitionProofs: proofs, isolatedProof: Boolean(isolationProbe),
+    companions, packages: ledger.releases.length, actualDefinitionProofs: proofs, isolatedProof: Boolean(isolationProbe),
     isolationTest: isolation, buildSeconds,
     githubRunId: process.env.GITHUB_RUN_ID ?? null, githubRunAttempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
   };

@@ -28,7 +28,7 @@ pub fn definition() -> NodeDefinition {
     );
     definition.default_config = json!({"sources":[]});
     definition.config_schema = json!({"type":"object","required":["sources"],"additionalProperties":false,
-        "properties":{"sources":{"type":"array","minItems":1,"maxItems":lattice::MAX_SOURCES},
+        "properties":{"sources":{"type":"array","minItems":0,"maxItems":lattice::MAX_SOURCES},
         "model":{"type":"string"},"max":{"type":"integer","minimum":1,"maximum":lattice::MAX_CANDIDATES}}});
     definition
 }
@@ -138,7 +138,65 @@ pub fn handle_prepare(bytes: &[u8]) -> Vec<u8> {
     reply(result)
 }
 
+/// 導入時に Host が送る問い合わせ（自己紹介と設定の検査）。読取は伴わない。
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Inquiry {
+    api_version: u32,
+    node: diy_ime2_wasm_resource_sdk::NodeIdentity,
+    operation: Question,
+}
+#[derive(serde::Deserialize)]
+#[serde(tag = "method", rename_all = "camelCase", deny_unknown_fields)]
+enum Question {
+    Describe,
+    Validate {
+        config: Value,
+    },
+    /// 索引を作らない経路。ファイル全体を毎回渡す方式には対応しない。
+    Prepare {
+        #[serde(rename = "config")]
+        _config: Value,
+        #[serde(rename = "resources")]
+        _resources: Value,
+    },
+    Execute {
+        #[serde(rename = "config")]
+        _config: Value,
+        #[serde(rename = "inputs")]
+        _inputs: Value,
+    },
+}
+fn answer(inquiry: Inquiry) -> Result<Value, CoreError> {
+    if inquiry.api_version != 1 {
+        return Err(CoreError::new("guest-api", "unsupported guest API version"));
+    }
+    if inquiry.node.kind != config::KIND || inquiry.node.version != 1 {
+        return Err(CoreError::new(
+            "unknown-kind",
+            "resource guest Node kind/version is not registered",
+        ));
+    }
+    match inquiry.operation {
+        Question::Describe => serde_json::to_value(definition())
+            .map_err(|_| CoreError::new("guest-json", "definition encoding failed")),
+        Question::Validate { config } => {
+            config::validate(&config)?;
+            Ok(json!({"valid":true}))
+        }
+        Question::Prepare { .. } | Question::Execute { .. } => Err(CoreError::new(
+            "lattice-not-prepared",
+            "connect a dictionary set with roles to the dictionary input",
+        )),
+    }
+}
+
 pub fn handle_execute(bytes: &[u8]) -> Vec<u8> {
+    if bytes.len() <= guest::MAX_MESSAGE_BYTES
+        && let Ok(inquiry) = serde_json::from_slice::<Inquiry>(bytes)
+    {
+        return reply(answer(inquiry));
+    }
     let result = (|| {
         let request = decode(bytes)?;
         let Operation::ExecutePrepared {
@@ -226,6 +284,49 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+    #[test]
+    fn package_module_describes_itself_and_checks_settings() {
+        let ask = |kind: &str, operation: Value| -> Value {
+            let request =
+                json!({"apiVersion":1,"node":{"kind":kind,"version":1},"operation":operation});
+            serde_json::from_slice(&handle_execute(&serde_json::to_vec(&request).unwrap())).unwrap()
+        };
+        let described = ask(config::KIND, json!({"method":"describe"}));
+        assert_eq!(
+            described["data"],
+            serde_json::to_value(definition()).unwrap()
+        );
+        assert_eq!(
+            described["data"],
+            serde_json::from_str::<Value>(include_str!(
+                "../wasm/dictionary-lattice/definition.json"
+            ))
+            .unwrap()
+        );
+        let refused = ask("text.other", json!({"method":"describe"}));
+        assert_eq!(refused["error"]["code"], "unknown-kind");
+        let check = |config: Value| ask(config::KIND, json!({"method":"validate","config":config}));
+        assert_eq!(check(definition().default_config)["data"]["valid"], true);
+        assert_eq!(
+            check(json!({"sources":[{"path":"a","role":"words"}]}))["data"]["valid"],
+            true
+        );
+        assert_eq!(
+            check(json!({"sources":[],"max":4}))["error"]["code"],
+            "invalid-config"
+        );
+        // Without a prepared index there is nothing to search.
+        let run = ask(
+            config::KIND,
+            json!({"method":"execute","config":{"sources":[]},"inputs":{}}),
+        );
+        assert_eq!(run["error"]["code"], "lattice-not-prepared", "{run}");
+        let prepare = ask(
+            config::KIND,
+            json!({"method":"prepare","config":{"sources":[]},"resources":{}}),
+        );
+        assert_eq!(prepare["error"]["code"], "lattice-not-prepared");
     }
     #[test]
     fn execute_validates_identity_and_format_before_reading() {

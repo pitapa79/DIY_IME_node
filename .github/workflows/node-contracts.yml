@@ -116,6 +116,7 @@ jobs:
           name: node-releases-${{ github.sha }}
           path: |
             target/node-releases/
+            target/node-releases.companions/
             target/node-releases.build-receipt.json
           if-no-files-found: error
           retention-days: 30
