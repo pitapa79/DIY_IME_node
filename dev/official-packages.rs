@@ -378,6 +378,10 @@ mod producer {
             include_bytes!("../wasm/learning-rerank/definition.json"),
         ),
         (
+            "text.dictionary-lattice",
+            include_bytes!("../wasm/dictionary-lattice/definition.json"),
+        ),
+        (
             "text.zenzai-convert",
             include_bytes!("../wasm/zenzai-convert/definition.json"),
         ),
@@ -387,6 +391,8 @@ mod producer {
     fn release_capabilities(kind: &str) -> Value {
         match kind {
             "text.dictionary-exact" => json!([{"id":"dictionary.read","binding":"dictionary"}]),
+            // Several files of one declared set (pitapa79/DIY_IME #424), consented per file.
+            "text.dictionary-lattice" => json!([{"id":"dictionary.read","binding":"lattice"}]),
             // Local inference only (pitapa79/DIY_IME #310); the Host asks for separate consent.
             "text.zenzai-convert" => json!([{"id":"inference.use","binding":"zenz"}]),
             _ => json!([]),
@@ -533,7 +539,7 @@ mod producer {
                 return Err(invalid("service definition differs"));
             }
         }
-        if definitions.len() != 59 {
+        if definitions.len() != 60 {
             return Err(invalid("approved inventory differs"));
         }
         let releases = releases(ledger)?;
@@ -776,7 +782,7 @@ mod producer {
                     .iter()
                     .map(|(kind, _)| (*kind).to_owned()),
             );
-            assert_eq!(kinds.len(), 59);
+            assert_eq!(kinds.len(), 60);
             let modules: std::collections::BTreeMap<_, _> = kinds
                 .iter()
                 .map(|kind| {
@@ -799,7 +805,7 @@ mod producer {
             let (second, other) = independent_items(&draft, &modules, &"b".repeat(40)).unwrap();
             assert_eq!(index["packages"], other["packages"]);
             assert_ne!(index["source"], other["source"]);
-            assert_eq!(first.len(), 59);
+            assert_eq!(first.len(), 60);
             for ((one, module), (two, _)) in first.iter().zip(&second) {
                 assert_eq!(one.manifest, two.manifest);
                 let manifest: Value = serde_json::from_slice(&one.manifest).unwrap();

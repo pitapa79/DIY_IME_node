@@ -40,6 +40,15 @@ fn small(value: Option<&Value>, default: u16, name: &str) -> Result<u16, CoreErr
     }
 }
 
+/// 設定の検査。Host が集合から導出する前の既定値（空の `sources`）だけは、
+/// まだ配線していない状態として認める。準備と実行は `parse` で拒否する。
+pub fn validate(config: &Value) -> Result<(), CoreError> {
+    if *config == serde_json::json!({"sources":[]}) {
+        return Ok(());
+    }
+    parse(config).map(drop)
+}
+
 pub fn parse(config: &Value) -> Result<Config, CoreError> {
     let object = config
         .as_object()

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { INITIAL_VERSION, SERVICE_CRATES, bumpPatch, encodeLedger, ledgerPath, planLedger, readLedger } from './build-node-releases.mjs';
+import { companionLedgerPath, encodeCompanions, INITIAL_VERSION, SERVICE_CRATES, bumpPatch, encodeLedger, ledgerPath, planLedger, readLedger } from './build-node-releases.mjs';
 
 const hash = (c) => c.repeat(64);
 const release = (kind, version, module, extra = {}) => ({
@@ -13,7 +13,7 @@ test('committed ledger is canonical and lists every approved kind once', () => {
   const bytes = readFileSync(ledgerPath, 'utf8');
   const ledger = readLedger(bytes);
   assert.equal(encodeLedger(ledger), bytes.replaceAll('\r\n', '\n'));
-  assert.equal(ledger.releases.length, 59);
+  assert.equal(ledger.releases.length, 60);
   const merge = ledger.releases.find(r => r.kind === 'experimental.dictionary-exact-merge');
   assert.deepEqual(merge.features, []);
   assert.deepEqual(SERVICE_CRATES[merge.kind].capabilities, []);
@@ -21,6 +21,14 @@ test('committed ledger is canonical and lists every approved kind once', () => {
   assert.deepEqual(rerank.features, []);
   assert.deepEqual(SERVICE_CRATES[rerank.kind].capabilities, []);
   assert.deepEqual(ledger.releases.filter((r) => SERVICE_CRATES[r.kind]).map((r) => r.kind), Object.keys(SERVICE_CRATES));
+  const lattice = ledger.releases.find(r => r.kind === 'text.dictionary-lattice');
+  assert.deepEqual(lattice.features, []);
+  assert.deepEqual(SERVICE_CRATES[lattice.kind].capabilities, [{ id: 'dictionary.read', binding: 'lattice' }]);
+  const companionBytes = readFileSync(companionLedgerPath, 'utf8').replaceAll('\r\n', '\n');
+  const { companions } = JSON.parse(companionBytes);
+  assert.equal(encodeCompanions(companions), companionBytes);
+  assert.deepEqual(companions.map((c) => [c.kind, c.file]), [[lattice.kind, 'lattice-dictionary-consumer.wasm'], [lattice.kind, 'lattice-dictionary-producer.wasm']]);
+  for (const c of companions) assert.match(c.sha256, /^[a-f0-9]{64}$/);
   const optional = ledger.releases.filter((r) => r.features.includes('adopted-optional'));
   assert.equal(optional.length, 8);
 });

@@ -1,0 +1,17 @@
+{
+ "formatVersion": 1,
+ "companions": [
+  {
+   "kind": "text.dictionary-lattice",
+   "file": "lattice-dictionary-consumer.wasm",
+   "sha256": "3f4cb2da18b582c0d618a8f81abe18c0ac1285015830f85c3eefd9cd358e838e",
+   "bytes": 306620
+  },
+  {
+   "kind": "text.dictionary-lattice",
+   "file": "lattice-dictionary-producer.wasm",
+   "sha256": "8205a446802fafda44f927ff0a4db6141accb37c75ec8f45e393c8c8ba440d27",
+   "bytes": 283797
+  }
+ ]
+}

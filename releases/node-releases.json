@@ -513,6 +513,15 @@
    "packageBytes": 455233
   },
   {
+   "kind": "text.dictionary-lattice",
+   "version": "0.2.0",
+   "features": [],
+   "moduleSha256": "6626e8b84c0c972e1eb1875063704642328e1b8422ca94f7c702129760762024",
+   "moduleBytes": 152991,
+   "packageSha256": "a40eb2392ad7e038174b9b60cb611d017f91f39964bc8643a18a17bb3f6de013",
+   "packageBytes": 153842
+  },
+  {
    "kind": "text.romaji-to-hiragana",
    "version": "0.2.0",
    "features": [],

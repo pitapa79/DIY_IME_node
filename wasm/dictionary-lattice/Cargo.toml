@@ -8,6 +8,8 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
+# Without a feature: the package module, which imports nothing from the Host.
+consumer = []
 producer = ["diy-ime2-nodes/dictionary-lattice-producer"]
 
 [dependencies]
