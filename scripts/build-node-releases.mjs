@@ -34,12 +34,15 @@ export const SERVICE_CRATES = {
   'experimental.learning-rerank': {
     package: 'learning-rerank', wasm: 'learning_rerank.wasm', capabilities: [],
   },
-  // The package holds the module that searches a prepared index. Its companion
-  // builds that index; the Host pins both by SHA-256 (DIY_IME #424).
+  // The package describes the Node and checks settings. Its companions build the
+  // index and search it; the Host pins both by SHA-256 (DIY_IME #424).
   'text.dictionary-lattice': {
     package: 'diyime2-dictionary-lattice-guest', wasm: 'diyime2_dictionary_lattice_guest.wasm',
     capabilities: [{ id: 'dictionary.read', binding: 'lattice' }],
-    companion: { file: 'lattice-dictionary-producer.wasm', features: ['producer'] },
+    companions: [
+      { file: 'lattice-dictionary-consumer.wasm', features: ['consumer'] },
+      { file: 'lattice-dictionary-producer.wasm', features: ['producer'] },
+    ],
   },
   'text.zenzai-convert': {
     package: 'diyime2-zenzai-convert-guest', wasm: 'diyime2_zenzai_convert_guest.wasm',
@@ -139,16 +142,18 @@ export function buildKind(source, target, kind, features, modules, companion = n
       assert(!text.includes(form.toLowerCase()), `${kind}: module contains an unremapped build path`);
     }
   }
+  // Installation asks a package without granting reads, so it must import nothing.
+  if (!companion) assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(module)), [], `${kind}: package module has imports`);
   writeFileSync(join(modules, companion?.file ?? `${kind}.wasm`), module, { flag: 'wx' });
   return { kind, features, moduleSha256: sha(module), moduleBytes: module.length };
 }
 
 // Modules that prepare data for a released kind. They are not packages.
 function buildCompanions(target, kinds, output) {
-  return Object.entries(SERVICE_CRATES).filter(([kind, s]) => s.companion && kinds.includes(kind)).map(([kind, s]) => {
-    const built = buildKind(root, target, kind, [], output, s.companion);
-    return { kind, file: s.companion.file, sha256: built.moduleSha256, bytes: built.moduleBytes };
-  });
+  return Object.entries(SERVICE_CRATES).filter(([kind, s]) => s.companions && kinds.includes(kind)).flatMap(([kind, s]) => s.companions.map((companion) => {
+    const built = buildKind(root, target, kind, [], output, companion);
+    return { kind, file: companion.file, sha256: built.moduleSha256, bytes: built.moduleBytes };
+  }));
 }
 
 // Ask the actual module: its own kind answers with the packaged definition and

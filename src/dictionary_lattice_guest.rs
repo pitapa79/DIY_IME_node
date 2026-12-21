@@ -191,12 +191,23 @@ fn answer(inquiry: Inquiry) -> Result<Value, CoreError> {
     }
 }
 
-pub fn handle_execute(bytes: &[u8]) -> Vec<u8> {
-    if bytes.len() <= guest::MAX_MESSAGE_BYTES
-        && let Ok(inquiry) = serde_json::from_slice::<Inquiry>(bytes)
-    {
-        return reply(answer(inquiry));
+/// パッケージに入る Wasm。範囲読取を import しないので、読取の許可がない
+/// 導入時の検査でもそのまま動く。準備と検索は別の固定済み Wasm が行う。
+pub fn handle_package(bytes: &[u8]) -> Vec<u8> {
+    if bytes.len() > guest::MAX_MESSAGE_BYTES {
+        return reply(Err(CoreError::new(
+            "guest-limit",
+            "guest message exceeds limit",
+        )));
     }
+    reply(
+        serde_json::from_slice::<Inquiry>(bytes)
+            .map_err(|_| CoreError::new("guest-json", "invalid guest request"))
+            .and_then(answer),
+    )
+}
+
+pub fn handle_execute(bytes: &[u8]) -> Vec<u8> {
     let result = (|| {
         let request = decode(bytes)?;
         let Operation::ExecutePrepared {
@@ -290,7 +301,7 @@ mod tests {
         let ask = |kind: &str, operation: Value| -> Value {
             let request =
                 json!({"apiVersion":1,"node":{"kind":kind,"version":1},"operation":operation});
-            serde_json::from_slice(&handle_execute(&serde_json::to_vec(&request).unwrap())).unwrap()
+            serde_json::from_slice(&handle_package(&serde_json::to_vec(&request).unwrap())).unwrap()
         };
         let described = ask(config::KIND, json!({"method":"describe"}));
         assert_eq!(

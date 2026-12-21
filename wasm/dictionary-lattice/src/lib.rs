@@ -1,4 +1,6 @@
-//! 格子探索ノードの producer / consumer。既定の Node 一覧には入れない。
+//! 格子探索ノードのパッケージ本体と、索引を作る producer・引く consumer。
+#[cfg(all(target_arch = "wasm32", feature = "producer", feature = "consumer"))]
+compile_error!("producer and consumer are separate modules");
 #[cfg(target_arch = "wasm32")]
 mod abi {
     use std::sync::Mutex;
@@ -33,9 +35,12 @@ mod abi {
         #[cfg(feature = "producer")]
         let result =
             diy_ime2_nodes::dictionary_lattice_guest::handle_prepare(&input).into_boxed_slice();
-        #[cfg(not(feature = "producer"))]
+        #[cfg(feature = "consumer")]
         let result =
             diy_ime2_nodes::dictionary_lattice_guest::handle_execute(&input).into_boxed_slice();
+        #[cfg(not(any(feature = "producer", feature = "consumer")))]
+        let result =
+            diy_ime2_nodes::dictionary_lattice_guest::handle_package(&input).into_boxed_slice();
         let descriptor = ((result.len() as u64) << 32) | result.as_ptr() as u64;
         *RESPONSE.lock().unwrap() = Some(result);
         descriptor

@@ -42,7 +42,7 @@
 - [生成ツール](../dev/official-packages.rs) の `--independent` モードが、登録済み定義と凍結済みの[一覧](legacy-node-inventory.json)を照合してパッケージと索引 `node-release-index.json`（formatVersion 2）を作る。既存出力の上書きはしない。
 - AppContainer と Job の中で各モジュールを実際に動かし、自分の kind の定義がパッケージと一致すること、既定設定が通ること、ほかの55件の kind を `unknown-kind` で断ることを確かめる（現在3,192回の問い合わせ）。
 - 能力を要求するのは `text.dictionary-exact` と `text.dictionary-lattice`（どちらも `dictionary.read`）、`text.zenzai-convert`（`inference.use`）だけで、ほかは何も要求しないことを確かめる。
-- `text.dictionary-lattice` の索引を作る Wasm はパッケージではないので、`releases/companions.json` のハッシュと照合し、`node-releases.companions/` に置く。
+- `text.dictionary-lattice` の索引を作る Wasm と引く Wasm はパッケージではないので、`releases/companions.json` のハッシュと照合し、`node-releases.companions/` に置く。
 - **分離試験**: コミットしたソースを別ディレクトリに展開し、`experimental.text-trim` のエラー文言を変え、ディスパッチ表の先頭に kind を1つ足してから4件を作り直す。`text-trim` だけが変わり、`demo.identity`・`text.romaji-to-hiragana`・`experimental.text-regex-replace` は台帳と同じバイト列になることを確かめる。
 - 結果は `node-releases.build-receipt.json` に記録する（ツールチェーン、台帳・索引・生成ツール・Wasmtime のハッシュ、試験の件数と結果）。
 

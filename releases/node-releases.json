@@ -516,10 +516,10 @@
    "kind": "text.dictionary-lattice",
    "version": "0.2.0",
    "features": [],
-   "moduleSha256": "26f27d8b6ad42f49fd2c52b71c3b0f40a47afb4751829cd7a75c05cdbb19a18c",
-   "moduleBytes": 341407,
-   "packageSha256": "0b22d8f3fe10e1d12702c1306b4ea549bb97142a85546b4fbb07ff69980e19a0",
-   "packageBytes": 342258
+   "moduleSha256": "6626e8b84c0c972e1eb1875063704642328e1b8422ca94f7c702129760762024",
+   "moduleBytes": 152991,
+   "packageSha256": "a40eb2392ad7e038174b9b60cb611d017f91f39964bc8643a18a17bb3f6de013",
+   "packageBytes": 153842
   },
   {
    "kind": "text.romaji-to-hiragana",

@@ -27,8 +27,8 @@ test('committed ledger is canonical and lists every approved kind once', () => {
   const companionBytes = readFileSync(companionLedgerPath, 'utf8').replaceAll('\r\n', '\n');
   const { companions } = JSON.parse(companionBytes);
   assert.equal(encodeCompanions(companions), companionBytes);
-  assert.deepEqual(companions.map((c) => [c.kind, c.file]), [[lattice.kind, 'lattice-dictionary-producer.wasm']]);
-  assert.match(companions[0].sha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(companions.map((c) => [c.kind, c.file]), [[lattice.kind, 'lattice-dictionary-consumer.wasm'], [lattice.kind, 'lattice-dictionary-producer.wasm']]);
+  for (const c of companions) assert.match(c.sha256, /^[a-f0-9]{64}$/);
   const optional = ledger.releases.filter((r) => r.features.includes('adopted-optional'));
   assert.equal(optional.length, 8);
 });
