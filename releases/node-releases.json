@@ -514,12 +514,12 @@
   },
   {
    "kind": "text.dictionary-lattice",
-   "version": "0.2.0",
+   "version": "0.2.1",
    "features": [],
-   "moduleSha256": "6626e8b84c0c972e1eb1875063704642328e1b8422ca94f7c702129760762024",
-   "moduleBytes": 152991,
-   "packageSha256": "a40eb2392ad7e038174b9b60cb611d017f91f39964bc8643a18a17bb3f6de013",
-   "packageBytes": 153842
+   "moduleSha256": "da4c310279147c70e756af2ec58ea9bd50f881649580ec6e72974f1ddf695405",
+   "moduleBytes": 158090,
+   "packageSha256": "21a5df713b5ee579857b7070ca3643a588b8787fa26a10a4bb7f88a341ec0a37",
+   "packageBytes": 159549
   },
   {
    "kind": "text.romaji-to-hiragana",

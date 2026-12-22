@@ -286,3 +286,170 @@ fn mozc_evaluation_exact_match() {
         );
     }
 }
+
+// ---- 探索中の補正（本体 #425） ----
+
+fn texts(out: &[Candidate]) -> Vec<&str> {
+    out.iter().map(|c| c.text.as_str()).collect()
+}
+
+#[test]
+fn an_empty_bias_gives_exactly_the_unbiased_result() {
+    let bytes = index(true);
+    let index = Index::open(&bytes).unwrap();
+    for input in ["まほうけんをつかう", "けん", "ぬをつかう"] {
+        assert_eq!(
+            convert_with(&index, input, 16, &Bias::default(), BiasScale::default()).unwrap(),
+            convert(&index, input, 16).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_learned_or_weighted_word_wins_inside_the_sentence_and_hidden_words_never_appear() {
+    let bytes = index(false);
+    let index = Index::open(&bytes).unwrap();
+    let plain = convert(&index, "まほうけんをつかう", 16).unwrap();
+    assert_eq!(plain[0].text, "魔法県を使う");
+    // 「剣」(3〜5文字目) を1回確定していれば、文の中で「剣」が選ばれる。
+    let mut learned = Bias::default();
+    learned.add_count(3, 5, "剣", 1);
+    let out = convert_with(
+        &index,
+        "まほうけんをつかう",
+        16,
+        &learned,
+        BiasScale::default(),
+    )
+    .unwrap();
+    assert_eq!(out[0].text, "魔法剣を使う");
+    assert_eq!(out[0].cost, plain[0].cost + 200 - 2000);
+    // 手動の重み：正で前へ、負で後ろへ。
+    let mut weighted = Bias::default();
+    weighted.add_weight(3, 5, "剣", 50);
+    let out = convert_with(
+        &index,
+        "まほうけんをつかう",
+        16,
+        &weighted,
+        BiasScale::default(),
+    )
+    .unwrap();
+    assert_eq!(out[0].text, "魔法剣を使う");
+    let mut down = Bias::default();
+    down.add_weight(3, 5, "県", -100);
+    let out = convert_with(
+        &index,
+        "まほうけんをつかう",
+        16,
+        &down,
+        BiasScale::default(),
+    )
+    .unwrap();
+    assert_eq!(out[0].text, "魔法剣を使う");
+    // 抑制は回数や重みより強く、組み合わせのどこにも出ない。
+    let mut hidden = Bias::default();
+    hidden.add_suppressed(3, 5, "県");
+    hidden.add_count(3, 5, "県", 5);
+    let out = convert_with(
+        &index,
+        "まほうけんをつかう",
+        16,
+        &hidden,
+        BiasScale::default(),
+    )
+    .unwrap();
+    assert!(
+        out.iter()
+            .all(|c| c.segments.iter().all(|s| s.surface != "県")),
+        "{:?}",
+        texts(&out)
+    );
+    // 同じ表記でも区間（読み）が違えば別の語。
+    let mut elsewhere = Bias::default();
+    elsewhere.add_count(0, 3, "剣", 9);
+    let out = convert_with(
+        &index,
+        "まほうけんをつかう",
+        16,
+        &elsewhere,
+        BiasScale {
+            phrases: false,
+            ..BiasScale::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(out, plain);
+}
+
+#[test]
+fn a_sentence_committed_before_comes_back_as_one_phrase() {
+    let bytes = index(false);
+    let index = Index::open(&bytes).unwrap();
+    // 辞書にない組み合わせ「魔砲剣」は普通は出ない。
+    let plain = convert(&index, "まほうけん", 16).unwrap();
+    assert!(!texts(&plain).contains(&"魔砲剣"));
+    let mut bias = Bias::default();
+    bias.add_count(0, 5, "魔砲剣", 1);
+    let out = convert_with(&index, "まほうけん", 16, &bias, BiasScale::default()).unwrap();
+    assert_eq!(out[0].text, "魔砲剣", "{:?}", texts(&out));
+    assert_eq!(out[0].segments.len(), 1);
+    assert_eq!(out[0].segments[0].source, None);
+    // 句を足さない設定では出ない。
+    let off = BiasScale {
+        phrases: false,
+        ..BiasScale::default()
+    };
+    assert_eq!(
+        convert_with(&index, "まほうけん", 16, &bias, off).unwrap(),
+        plain
+    );
+    // 既定では、入力の一部だけの句は足さない。足す設定なら、その区間の語として使える。
+    assert_eq!(
+        convert_with(
+            &index,
+            "まほうけんをつかう",
+            16,
+            &bias,
+            BiasScale::default()
+        )
+        .unwrap(),
+        convert(&index, "まほうけんをつかう", 16).unwrap()
+    );
+    let partial = BiasScale {
+        partial_phrases: true,
+        ..BiasScale::default()
+    };
+    let out = convert_with(&index, "まほうけんをつかう", 16, &bias, partial).unwrap();
+    assert_eq!(out[0].text, "魔砲剣を使う", "{:?}", texts(&out));
+    // 抑制した句・入力全体の表記は出ない。
+    let mut hidden = bias.clone();
+    hidden.add_suppressed(0, 5, "魔砲剣");
+    hidden.add_suppressed(0, 5, "魔法県");
+    let out = convert_with(&index, "まほうけん", 16, &hidden, BiasScale::default()).unwrap();
+    assert!(
+        !texts(&out).contains(&"魔砲剣") && !texts(&out).contains(&"魔法県"),
+        "{:?}",
+        texts(&out)
+    );
+    // 重みが負・0 の組は句にしない。
+    let mut negative = Bias::default();
+    negative.add_weight(0, 5, "魔砲剣", -5);
+    assert_eq!(
+        convert_with(&index, "まほうけん", 16, &negative, BiasScale::default()).unwrap(),
+        plain
+    );
+}
+
+#[test]
+fn hiding_every_way_through_a_position_leaves_no_candidate_instead_of_failing() {
+    let bytes = index(false);
+    let index = Index::open(&bytes).unwrap();
+    let mut bias = Bias::default();
+    bias.add_suppressed(0, 1, "ぬ");
+    assert!(
+        convert_with(&index, "ぬ", 16, &bias, BiasScale::default())
+            .unwrap()
+            .is_empty()
+    );
+}

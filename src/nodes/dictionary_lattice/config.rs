@@ -1,6 +1,6 @@
 //! 格子探索ノードの設定（`text.dictionary-lattice@1`）。Host が集合の枠から
 //! 導出した `sources` を受け取る。パスは明示 Host ルート基準の相対名。
-use super::{ListDecl, MAX_CANDIDATES, MAX_SOURCES, Role};
+use super::{BiasScale, ListDecl, MAX_CANDIDATES, MAX_SOURCES, Role};
 use crate::CoreError;
 use serde_json::Value;
 
@@ -17,6 +17,8 @@ pub struct Config {
     /// 接続モデルの識別子（`mozc-connection:<sha256>:<n>`）。あれば作成時に照合する。
     pub model: Option<String>,
     pub max: usize,
+    /// 探索中の補正を費用に直す規則（本体 #425）。
+    pub scale: BiasScale,
 }
 
 fn invalid(message: &str) -> CoreError {
@@ -53,10 +55,19 @@ pub fn parse(config: &Value) -> Result<Config, CoreError> {
     let object = config
         .as_object()
         .ok_or_else(|| invalid("expected an object"))?;
-    if object
-        .keys()
-        .any(|k| !matches!(k.as_str(), "sources" | "model" | "max"))
-    {
+    if object.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "sources"
+                | "model"
+                | "max"
+                | "countBonus"
+                | "maxCountBonus"
+                | "weightBonus"
+                | "phrases"
+                | "partialPhrases"
+        )
+    }) {
         return Err(invalid("unknown configuration key"));
     }
     let items = object
@@ -122,9 +133,32 @@ pub fn parse(config: &Value) -> Result<Config, CoreError> {
             .filter(|n| (1..=MAX_CANDIDATES).contains(n))
             .ok_or_else(|| invalid("max must be 1 to 16"))?,
     };
+    let number = |name: &str, default: u32, most: u32| match object.get(name) {
+        None => Ok(default),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| *n <= u64::from(most))
+            .map(|n| n as u32)
+            .ok_or_else(|| invalid(&format!("{name} must be an integer from 0 to {most}"))),
+    };
+    let flag = |name: &str, default: bool| match object.get(name) {
+        None => Ok(default),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| invalid(&format!("{name} must be true or false"))),
+    };
+    let default = BiasScale::default();
+    let scale = BiasScale {
+        per_count: number("countBonus", default.per_count, 10_000)?,
+        max_count: number("maxCountBonus", default.max_count, 100_000)?,
+        per_weight: number("weightBonus", default.per_weight, 100)?,
+        phrases: flag("phrases", default.phrases)?,
+        partial_phrases: flag("partialPhrases", default.partial_phrases)?,
+    };
     Ok(Config {
         sources,
         model,
         max,
+        scale,
     })
 }

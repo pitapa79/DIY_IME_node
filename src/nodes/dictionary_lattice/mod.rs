@@ -837,6 +837,102 @@ pub struct Candidate {
     pub segments: Vec<Segment>,
 }
 
+/// 探索中の補正（本体 #425）。区間（コードポイント位置）と表記ごとに、確定回数・手動の重み・抑制。
+/// 本体の「探索用の補正」が集めた値を、ノードの規則（[`BiasScale`]）で費用に直す。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bias {
+    words: HashMap<(usize, usize), Vec<BiasWord>>,
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+struct BiasWord {
+    surface: String,
+    count: u32,
+    weight: i32,
+    suppressed: bool,
+}
+/// 補正を費用に直す規則。費用は小さいほど良い。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BiasScale {
+    /// 確定1回あたり下げる費用。
+    pub per_count: u32,
+    /// 確定回数で下げる費用の上限。
+    pub max_count: u32,
+    /// 手動の重み1あたり下げる費用（負の重みは上げる）。
+    pub per_weight: u32,
+    /// 辞書の1語ではない読みと表記の組（前に確定した文など）を、区間をまたぐ1語として足すか。
+    pub phrases: bool,
+    /// 句を入力の一部の区間にも足すか。偽（既定）なら、入力全体と同じ区間の句だけを足す。
+    /// 一部にも足すと、短い読みの学習がほかの文に効いて思わぬ候補が上に来た（本体 #425 §8）。
+    pub partial_phrases: bool,
+}
+impl Default for BiasScale {
+    fn default() -> Self {
+        Self {
+            // 評価用の 567 文で、1回の確定で前の確定が1番目に戻る最小に近い値（本体 #425 §8）。
+            per_count: 2000,
+            max_count: 20_000,
+            // 手動の重みは学習より強い（重み 1000 で 30000）。
+            per_weight: 30,
+            phrases: true,
+            partial_phrases: false,
+        }
+    }
+}
+impl Bias {
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+    fn word(&mut self, start: usize, end: usize, surface: &str) -> &mut BiasWord {
+        let list = self.words.entry((start, end)).or_default();
+        let at = match list.iter().position(|w| w.surface == surface) {
+            Some(at) => at,
+            None => {
+                list.push(BiasWord {
+                    surface: surface.to_owned(),
+                    ..BiasWord::default()
+                });
+                list.len() - 1
+            }
+        };
+        &mut list[at]
+    }
+    /// 確定回数を足す（同じ区間・表記は大きいほうを使う）。
+    pub fn add_count(&mut self, start: usize, end: usize, surface: &str, count: u32) {
+        let word = self.word(start, end, surface);
+        word.count = word.count.max(count);
+    }
+    /// 手動の重みを足す（同じ区間・表記は最初の値を使う）。
+    pub fn add_weight(&mut self, start: usize, end: usize, surface: &str, weight: i32) {
+        let word = self.word(start, end, surface);
+        if word.weight == 0 {
+            word.weight = weight;
+        }
+    }
+    pub fn add_suppressed(&mut self, start: usize, end: usize, surface: &str) {
+        self.word(start, end, surface).suppressed = true;
+    }
+    fn get(&self, start: usize, end: usize, surface: &str) -> Option<&BiasWord> {
+        self.words
+            .get(&(start, end))?
+            .iter()
+            .find(|w| w.surface == surface)
+    }
+    fn suppressed(&self, start: usize, end: usize, surface: &str) -> bool {
+        self.get(start, end, surface).is_some_and(|w| w.suppressed)
+    }
+}
+impl BiasScale {
+    /// 費用の変化（負なら優先）。
+    fn delta(&self, word: &BiasWord) -> i64 {
+        let count =
+            (i64::from(word.count) * i64::from(self.per_count)).min(i64::from(self.max_count));
+        -count - i64::from(word.weight) * i64::from(self.per_weight)
+    }
+}
+fn adjusted(cost: u32, delta: i64) -> u32 {
+    (i64::from(cost) + delta).clamp(0, i64::from(u32::MAX / 4)) as u32
+}
+
 struct Lattice {
     start: usize,
     end: usize,
@@ -844,10 +940,25 @@ struct Lattice {
     rid: u16,
     cost: u32,
     entry: Option<Entry>,
+    /// 補正で足した句の表記。
+    phrase: Option<String>,
 }
 
 /// 読みを最大 max 文の候補に変換する。費用の小さい順で、表記が同じものは除く。
 pub fn convert(index: &Index, input: &str, max: usize) -> Result<Vec<Candidate>, CoreError> {
+    convert_with(index, input, max, &Bias::default(), BiasScale::default())
+}
+
+/// 補正を使って変換する。抑制した語は格子に入れず、補正のある語は費用を変え、
+/// 辞書の1語ではない組は（`scale.phrases` のとき）区間をまたぐ語として足す。
+/// 補正が空なら [`convert`] と同じ結果になる。
+pub fn convert_with(
+    index: &Index,
+    input: &str,
+    max: usize,
+    bias: &Bias,
+    scale: BiasScale,
+) -> Result<Vec<Candidate>, CoreError> {
     let mut starts: Vec<usize> = input.char_indices().map(|c| c.0).collect();
     let len = starts.len();
     if len == 0 || len > MAX_INPUT_CHARS {
@@ -870,40 +981,99 @@ pub fn convert(index: &Index, input: &str, max: usize) -> Result<Vec<Candidate>,
         rid: 0,
         cost: 0,
         entry: None,
+        phrase: None,
     }];
-    let mut best = vec![0u32];
-    let mut ending: Vec<Vec<usize>> = vec![Vec::new(); len + 1];
-    ending[0].push(0);
+    // 辞書にある（区間、表記）。補正のある区間だけ表記を読む。
+    let mut found: Vec<(usize, usize, String)> = Vec::new();
     for i in 0..len {
         for (end, entry) in index.words_from(&mut cache, input, &starts, i)? {
+            let mut cost = u32::from(entry.cost);
+            if bias.words.contains_key(&(i, end)) {
+                let surface = index.surface(entry.id)?;
+                if bias.suppressed(i, end, &surface) {
+                    continue;
+                }
+                if let Some(word) = bias.get(i, end, &surface) {
+                    cost = adjusted(cost, scale.delta(word));
+                }
+                found.push((i, end, surface));
+            }
             nodes.push(Lattice {
                 start: i,
                 end,
                 lid: entry.lid,
                 rid: entry.rid,
-                cost: u32::from(entry.cost),
+                cost,
                 entry: Some(entry),
+                phrase: None,
             });
         }
         let u = index.unknown;
-        nodes.push(Lattice {
-            start: i,
-            end: i + 1,
-            lid: u,
-            rid: u,
-            cost: UNKNOWN_COST,
-            entry: None,
-        });
+        let surface = &input[starts[i]..starts[i + 1]];
+        if !bias.suppressed(i, i + 1, surface) {
+            nodes.push(Lattice {
+                start: i,
+                end: i + 1,
+                lid: u,
+                rid: u,
+                cost: UNKNOWN_COST,
+                entry: None,
+                phrase: None,
+            });
+        }
         if nodes.len() > MAX_LATTICE_NODES {
             return Err(err("lattice-limit", "lattice exceeds node limit"));
         }
-        for id in best.len()..nodes.len() {
-            let mut total = u32::MAX;
-            for &p in &ending[i] {
-                total = total.min(best[p] + connection(nodes[p].rid, nodes[id].lid)?);
+    }
+    let (mut best, mut ending) = forward(&nodes, len, &mut connection)?;
+    if scale.phrases && !bias.is_empty() {
+        // 句の費用：その区間の最良の費用（前向きの最良の差）から補正を引く。
+        let reach: Vec<u32> = (0..=len)
+            .map(|k| ending[k].iter().map(|&n| best[n]).min().unwrap_or(u32::MAX))
+            .collect();
+        let mut added = false;
+        let mut spans: Vec<_> = bias.words.iter().collect();
+        spans.sort_by_key(|((s, e), _)| (*s, *e));
+        for (&(start, end), words) in spans {
+            if end > len
+                || start >= end
+                || (!scale.partial_phrases && (start, end) != (0, len))
+                || reach[start] == u32::MAX
+                || reach[end] == u32::MAX
+            {
+                continue;
             }
-            best.push(total + nodes[id].cost);
-            ending[nodes[id].end].push(id);
+            for word in words {
+                let delta = scale.delta(word);
+                if word.suppressed
+                    || delta >= 0
+                    || word.surface.is_empty()
+                    || found
+                        .iter()
+                        .any(|(s, e, t)| (*s, *e) == (start, end) && *t == word.surface)
+                {
+                    continue;
+                }
+                if nodes.len() >= MAX_LATTICE_NODES {
+                    return Err(err("lattice-limit", "lattice exceeds node limit"));
+                }
+                let base = reach[end].saturating_sub(reach[start]);
+                nodes.push(Lattice {
+                    start,
+                    end,
+                    lid: index.unknown,
+                    rid: index.unknown,
+                    cost: adjusted(base, delta),
+                    entry: None,
+                    phrase: Some(word.surface.clone()),
+                });
+                added = true;
+            }
+        }
+        if added {
+            // 句を足した位置の順に並べ直して、前向きの最良を求め直す。
+            nodes[1..].sort_by_key(|n| n.start);
+            (best, ending) = forward(&nodes, len, &mut connection)?;
         }
     }
     // 後ろから A*：前向きの最良費用が正確な見積りなので、取り出す順が費用の順になる。
@@ -915,6 +1085,9 @@ pub fn convert(index: &Index, input: &str, max: usize) -> Result<Vec<Candidate>,
     let mut states: Vec<State> = Vec::new();
     let mut heap = BinaryHeap::new();
     for &n in &ending[len] {
+        if best[n] == u32::MAX {
+            continue;
+        }
         let rest = connection(nodes[n].rid, 0)?;
         states.push(State {
             node: n,
@@ -937,16 +1110,18 @@ pub fn convert(index: &Index, input: &str, max: usize) -> Result<Vec<Candidate>,
                 segments.push(Segment {
                     start: n.start,
                     end: n.end,
-                    surface: match n.entry {
-                        Some(e) => index.surface(e.id)?,
-                        None => input[starts[n.start]..starts[n.end]].to_string(),
+                    surface: match (&n.entry, &n.phrase) {
+                        (Some(e), _) => index.surface(e.id)?,
+                        (None, Some(phrase)) => phrase.clone(),
+                        (None, None) => input[starts[n.start]..starts[n.end]].to_string(),
                     },
                     source: n.entry.as_ref().map(|e| (e.source, e.line)),
                 });
                 cur = states[c].next;
             }
             let text: String = segments.iter().map(|s| s.surface.as_str()).collect();
-            if !out.iter().any(|c| c.text == text) {
+            // 入力全体を抑制した表記は、語の組み合わせでできても出さない。
+            if !out.iter().any(|c| c.text == text) && !bias.suppressed(0, len, &text) {
                 out.push(Candidate {
                     text,
                     cost: total,
@@ -960,6 +1135,9 @@ pub fn convert(index: &Index, input: &str, max: usize) -> Result<Vec<Candidate>,
             if states.len() >= MAX_SEARCH_STATES {
                 break;
             }
+            if best[p] == u32::MAX {
+                continue;
+            }
             let rest = states[s].rest + cost + connection(nodes[p].rid, lid)?;
             states.push(State {
                 node: p,
@@ -970,6 +1148,33 @@ pub fn convert(index: &Index, input: &str, max: usize) -> Result<Vec<Candidate>,
         }
     }
     Ok(out)
+}
+
+/// 前向きの最良費用。`nodes` は先頭が文頭で、残りは始まりの位置の順。
+type Forward = (Vec<u32>, Vec<Vec<usize>>);
+fn forward(
+    nodes: &[Lattice],
+    len: usize,
+    connection: &mut impl FnMut(u16, u16) -> Result<u32, CoreError>,
+) -> Result<Forward, CoreError> {
+    let mut best = vec![0u32];
+    let mut ending: Vec<Vec<usize>> = vec![Vec::new(); len + 1];
+    ending[0].push(0);
+    for (id, node) in nodes.iter().enumerate().skip(1) {
+        let mut total = u32::MAX;
+        for &p in &ending[node.start] {
+            if best[p] != u32::MAX {
+                total = total.min(best[p] + connection(nodes[p].rid, node.lid)?);
+            }
+        }
+        best.push(if total == u32::MAX {
+            u32::MAX
+        } else {
+            total + node.cost
+        });
+        ending[node.end].push(id);
+    }
+    Ok((best, ending))
 }
 
 #[cfg(test)]
