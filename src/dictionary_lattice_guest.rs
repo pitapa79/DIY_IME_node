@@ -11,15 +11,27 @@ use diy_ime2_wasm_resource_sdk::{MAX_CHUNK_BYTES, Operation, Request, Resource};
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
+fn choice(id: &str) -> Port {
+    Port::packet(id)
+        .with_language("ja")
+        .with_root(RootConstraint::Choice)
+}
+
 pub fn definition() -> NodeDefinition {
     let mut definition = NodeDefinition::new(
         config::KIND,
         1,
-        vec![InputPort::required(
-            Port::packet("in")
-                .with_language("ja")
-                .with_root(RootConstraint::Text),
-        )],
+        vec![
+            InputPort::required(
+                Port::packet("in")
+                    .with_language("ja")
+                    .with_root(RootConstraint::Text),
+            ),
+            // 探索中の補正（本体 #425、「探索用の補正」とつなぐ）。つながなければ補正なし。
+            InputPort::optional(choice("learned")),
+            InputPort::optional(choice("weights")),
+            InputPort::optional(choice("suppressed")),
+        ],
         vec![
             Port::packet("out")
                 .with_language("ja")
@@ -29,7 +41,11 @@ pub fn definition() -> NodeDefinition {
     definition.default_config = json!({"sources":[]});
     definition.config_schema = json!({"type":"object","required":["sources"],"additionalProperties":false,
         "properties":{"sources":{"type":"array","minItems":0,"maxItems":lattice::MAX_SOURCES},
-        "model":{"type":"string"},"max":{"type":"integer","minimum":1,"maximum":lattice::MAX_CANDIDATES}}});
+        "model":{"type":"string"},"max":{"type":"integer","minimum":1,"maximum":lattice::MAX_CANDIDATES},
+        "countBonus":{"type":"integer","minimum":0,"maximum":10000},
+        "maxCountBonus":{"type":"integer","minimum":0,"maximum":100000},
+        "weightBonus":{"type":"integer","minimum":0,"maximum":100},
+        "phrases":{"type":"boolean"}}});
     definition
 }
 
@@ -254,7 +270,8 @@ pub fn handle_execute(bytes: &[u8]) -> Vec<u8> {
         let ranged = Ranged(resource);
         let cache = lattice::WindowCache::new(&ranged, 4096, 4 * 1024 * 1024);
         let index = lattice::Index::open(&cache)?;
-        let options = lattice::convert(&index, text, config.max)?
+        let bias = bias(&inputs, text)?;
+        let options = lattice::convert_with(&index, text, config.max, &bias, config.scale)?
             .into_iter()
             .map(|candidate| ChoiceOption {
                 value: Candidate::Text {
@@ -270,9 +287,130 @@ pub fn handle_execute(bytes: &[u8]) -> Vec<u8> {
     reply(result)
 }
 
+/// 補正の入力から [`lattice::Bias`] を作る。各選択肢は Text で、`meta.sourceSpan` が入力の中の区間、
+/// `meta.reading` がその区間の読みと一致するものだけを使う（ほかは黙って使わない）。
+/// `learned` の score は正の回数、`weights` の score は 0 でない重み（-1000〜1000 に丸める）。
+pub fn bias(inputs: &crate::node::Inputs, input: &str) -> Result<lattice::Bias, CoreError> {
+    let chars: Vec<char> = input.chars().collect();
+    let mut bias = lattice::Bias::default();
+    for port in ["learned", "weights", "suppressed"] {
+        let packet = match inputs.get(port) {
+            Some(OutputValue::Data(packet)) => packet,
+            Some(OutputValue::NoOutput) | None => continue,
+        };
+        packet
+            .validate()
+            .map_err(|error| CoreError::new("invalid-packet", error.to_string()))?;
+        let Candidate::Choice { options } = &packet.root else {
+            return Err(CoreError::new(
+                "invalid-root",
+                "lattice bias inputs require Choice",
+            ));
+        };
+        for option in options {
+            let Candidate::Text {
+                text,
+                meta: Some(meta),
+            } = &option.value
+            else {
+                continue;
+            };
+            let (Some([start, end]), Some(reading)) = (meta.source_span, meta.reading.as_deref())
+            else {
+                continue;
+            };
+            if text.is_empty()
+                || start >= end
+                || end > chars.len()
+                || chars[start..end].iter().copied().ne(reading.chars())
+            {
+                continue;
+            }
+            match (port, option.score) {
+                ("learned", Some(score)) if score.is_finite() && score >= 1.0 => {
+                    bias.add_count(start, end, text, score.min(f64::from(u32::MAX)) as u32)
+                }
+                ("weights", Some(score)) if score.is_finite() && score.round() != 0.0 => bias
+                    .add_weight(
+                        start,
+                        end,
+                        text,
+                        score.round().clamp(-1000.0, 1000.0) as i32,
+                    ),
+                ("suppressed", _) => bias.add_suppressed(start, end, text),
+                _ => {}
+            }
+        }
+    }
+    Ok(bias)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bias_inputs_keep_only_options_whose_span_matches_the_input() {
+        let option = |text: &str, reading: &str, span: [usize; 2], score: Option<f64>| {
+            let mut o = json!({"value":{"type":"text","text":text,"meta":{"reading":reading,"sourceSpan":span}}});
+            if let Some(score) = score {
+                o["score"] = json!(score);
+            }
+            o
+        };
+        let packet = |options: Vec<Value>| -> OutputValue {
+            OutputValue::Data(Arc::new(
+                serde_json::from_value(
+                    json!({"version":1,"root":{"type":"choice","options":options}}),
+                )
+                .unwrap(),
+            ))
+        };
+        let inputs: crate::node::Inputs = [
+            (
+                "learned".to_owned(),
+                packet(vec![
+                    option("剣", "けん", [3, 5], Some(2.0)),
+                    // 区間と読みが合わない・範囲外・回数が正でないものは使わない。
+                    option("県", "けん", [0, 2], Some(1.0)),
+                    option("県", "けん", [8, 10], Some(1.0)),
+                    option("剣", "けん", [3, 5], Some(0.0)),
+                ]),
+            ),
+            (
+                "weights".to_owned(),
+                packet(vec![option("県", "けん", [3, 5], Some(-4000.0))]),
+            ),
+            (
+                "suppressed".to_owned(),
+                packet(vec![option("魔法", "まほう", [0, 3], None)]),
+            ),
+        ]
+        .into();
+        let bias = bias(&inputs, "まほうけん").unwrap();
+        let mut expected = lattice::Bias::default();
+        expected.add_count(3, 5, "剣", 2);
+        expected.add_weight(3, 5, "県", -1000);
+        expected.add_suppressed(0, 3, "魔法");
+        assert_eq!(bias, expected);
+        // Choice 以外は誤り、つないでいない入力は補正なし。
+        let wrong: crate::node::Inputs = [(
+            "learned".to_owned(),
+            OutputValue::Data(Arc::new(
+                serde_json::from_value(json!({"version":1,"root":{"type":"text","text":"x"}}))
+                    .unwrap(),
+            )),
+        )]
+        .into();
+        assert_eq!(
+            super::bias(&wrong, "まほう").unwrap_err().code,
+            "invalid-root"
+        );
+        assert!(
+            super::bias(&Default::default(), "まほう")
+                .unwrap()
+                .is_empty()
+        );
+    }
     #[test]
     fn config_rejects_unknown_roles_keys_and_duplicates() {
         let ok = json!({"sources":[{"path":"a.txt","role":"words"},{"path":"c.txt","role":"connection"},
