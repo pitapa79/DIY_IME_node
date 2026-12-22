@@ -137,21 +137,57 @@ fn settings(config: &Value) -> Result<Settings, CoreError> {
     serde_json::from_value(config.clone())
         .map_err(|e| CoreError::new("invalid-config", e.to_string()))
 }
+type Pairs = Vec<(char, char)>;
+/// 線形探索と同じく最初に一致した対応を返すよう、安定ソート後にキーの重複を落とした表。
+fn sorted_by_key(pairs: impl Iterator<Item = (char, char)>) -> Pairs {
+    let mut table: Pairs = pairs.collect();
+    table.sort_by_key(|(key, _)| *key);
+    table.dedup_by_key(|(key, _)| *key);
+    table
+}
+fn lookup(table: &[(char, char)], key: char) -> Option<char> {
+    table
+        .binary_search_by_key(&key, |(k, _)| *k)
+        .ok()
+        .map(|index| table[index].1)
+}
+struct Tables {
+    half_to_full: Pairs,
+    full_to_half: Pairs,
+    dakuten: Pairs,
+    handakuten: Pairs,
+    dakuten_reverse: Pairs,
+    handakuten_reverse: Pairs,
+}
+fn tables() -> &'static Tables {
+    static TABLES: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| Tables {
+        half_to_full: sorted_by_key(HALF_TO_FULL.iter().copied()),
+        full_to_half: sorted_by_key(HALF_TO_FULL.iter().map(|(h, f)| (*f, *h))),
+        dakuten: sorted_by_key(DAKUTEN.iter().copied()),
+        handakuten: sorted_by_key(HANDAKUTEN.iter().copied()),
+        dakuten_reverse: sorted_by_key(DAKUTEN.iter().map(|(b, c)| (*c, *b))),
+        handakuten_reverse: sorted_by_key(HANDAKUTEN.iter().map(|(b, c)| (*c, *b))),
+    })
+}
 fn half_to_full(c: char) -> Option<char> {
-    HALF_TO_FULL.iter().find(|(h, _)| *h == c).map(|(_, f)| *f)
+    lookup(&tables().half_to_full, c)
 }
 fn full_to_half(c: char) -> Option<char> {
-    HALF_TO_FULL.iter().find(|(_, f)| *f == c).map(|(h, _)| *h)
+    lookup(&tables().full_to_half, c)
 }
-fn compose(base: char, table: &[(char, char)]) -> Option<char> {
-    table.iter().find(|(b, _)| *b == base).map(|(_, c)| *c)
+fn compose_dakuten(base: char) -> Option<char> {
+    lookup(&tables().dakuten, base)
+}
+fn compose_handakuten(base: char) -> Option<char> {
+    lookup(&tables().handakuten, base)
 }
 fn decompose(c: char) -> Option<(char, char)> {
-    if let Some((base, _)) = DAKUTEN.iter().find(|(_, composed)| *composed == c) {
-        return Some((*base, HALFWIDTH_DAKUTEN));
+    if let Some(base) = lookup(&tables().dakuten_reverse, c) {
+        return Some((base, HALFWIDTH_DAKUTEN));
     }
-    if let Some((base, _)) = HANDAKUTEN.iter().find(|(_, composed)| *composed == c) {
-        return Some((*base, HALFWIDTH_HANDAKUTEN));
+    if let Some(base) = lookup(&tables().handakuten_reverse, c) {
+        return Some((base, HALFWIDTH_HANDAKUTEN));
     }
     None
 }
@@ -173,14 +209,14 @@ fn to_fullwidth(text: &str) -> String {
         };
         match chars.peek() {
             Some(&HALFWIDTH_DAKUTEN) => {
-                if let Some(composed) = compose(full, DAKUTEN) {
+                if let Some(composed) = compose_dakuten(full) {
                     output.push(composed);
                     chars.next();
                     continue;
                 }
             }
             Some(&HALFWIDTH_HANDAKUTEN) => {
-                if let Some(composed) = compose(full, HANDAKUTEN) {
+                if let Some(composed) = compose_handakuten(full) {
                     output.push(composed);
                     chars.next();
                     continue;
@@ -266,5 +302,41 @@ impl Node for TextKanaWidth {
             None => return Err(CoreError::new("missing-input", "required input: in")),
         };
         Ok([("out".into(), output)].into())
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    fn old_half_to_full(c: char) -> Option<char> {
+        HALF_TO_FULL.iter().find(|(h, _)| *h == c).map(|(_, f)| *f)
+    }
+    fn old_full_to_half(c: char) -> Option<char> {
+        HALF_TO_FULL.iter().find(|(_, f)| *f == c).map(|(h, _)| *h)
+    }
+    fn old_compose(base: char, table: &[(char, char)]) -> Option<char> {
+        table.iter().find(|(b, _)| *b == base).map(|(_, c)| *c)
+    }
+    fn old_decompose(c: char) -> Option<(char, char)> {
+        if let Some((base, _)) = DAKUTEN.iter().find(|(_, composed)| *composed == c) {
+            return Some((*base, HALFWIDTH_DAKUTEN));
+        }
+        if let Some((base, _)) = HANDAKUTEN.iter().find(|(_, composed)| *composed == c) {
+            return Some((*base, HALFWIDTH_HANDAKUTEN));
+        }
+        None
+    }
+
+    #[test]
+    fn table_lookup_matches_linear_search() {
+        let ranges = [0u32..0x3200, 0xfe00..0x10000];
+        for c in ranges.into_iter().flatten().filter_map(char::from_u32) {
+            assert_eq!(half_to_full(c), old_half_to_full(c), "{c:?}");
+            assert_eq!(full_to_half(c), old_full_to_half(c), "{c:?}");
+            assert_eq!(compose_dakuten(c), old_compose(c, DAKUTEN), "{c:?}");
+            assert_eq!(compose_handakuten(c), old_compose(c, HANDAKUTEN), "{c:?}");
+            assert_eq!(decompose(c), old_decompose(c), "{c:?}");
+        }
     }
 }
