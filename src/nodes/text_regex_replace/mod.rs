@@ -8,7 +8,7 @@ use crate::{
 };
 use regex::Regex;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 pub const KIND: &str = "experimental.text-regex-replace";
 const MAX_PATTERN_BYTES: usize = 1024;
 const MAX_REPLACEMENT_BYTES: usize = 1024;
@@ -56,12 +56,26 @@ fn settings(config: &Value) -> Result<Settings, CoreError> {
     }
     Ok(settings)
 }
-fn compile(settings: &Settings) -> Result<Regex, CoreError> {
-    regex::RegexBuilder::new(&settings.pattern)
-        .size_limit(COMPILED_SIZE_LIMIT)
-        .dfa_size_limit(COMPILED_SIZE_LIMIT)
-        .build()
-        .map_err(|e| CoreError::new("invalid-pattern", e.to_string()))
+/// The last pattern compiled, with its program and search caches. Compiling
+/// depends only on the pattern and the fixed limits, so a later call with the
+/// same pattern (the guest validates, then executes) uses the same program
+/// instead of compiling and warming a new one.
+static LAST: Mutex<Option<(String, Regex)>> = Mutex::new(None);
+fn with_regex<T>(settings: &Settings, f: impl FnOnce(&Regex) -> T) -> Result<T, CoreError> {
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if last
+        .as_ref()
+        .is_none_or(|(pattern, _)| *pattern != settings.pattern)
+    {
+        let regex = regex::RegexBuilder::new(&settings.pattern)
+            .size_limit(COMPILED_SIZE_LIMIT)
+            .dfa_size_limit(COMPILED_SIZE_LIMIT)
+            .build()
+            .map_err(|e| CoreError::new("invalid-pattern", e.to_string()))?;
+        *last = Some((settings.pattern.clone(), regex));
+    }
+    let (_, regex) = last.as_ref().expect("compiled above");
+    Ok(f(regex))
 }
 fn transform(text: &str, settings: &Settings, regex: &Regex) -> Result<String, CoreError> {
     let converted = match settings.mode {
@@ -95,7 +109,7 @@ impl Node for TextRegexReplace {
     }
     fn validate_config(&self, config: &Value) -> Result<(), CoreError> {
         let settings = settings(config)?;
-        compile(&settings).map(|_| ())
+        with_regex(&settings, |_| ())
     }
     fn execute(
         &self,
@@ -104,7 +118,8 @@ impl Node for TextRegexReplace {
         config: &Value,
     ) -> Result<Outputs, CoreError> {
         let settings = settings(config)?;
-        let regex = compile(&settings)?;
+        // A bad pattern is still reported before anything about the input.
+        with_regex(&settings, |_| ())?;
         let output = match inputs.get("in") {
             Some(OutputValue::Data(packet)) => {
                 packet
@@ -113,7 +128,7 @@ impl Node for TextRegexReplace {
                 let Candidate::Text { text, .. } = &packet.root else {
                     return Err(CoreError::new("invalid-root", "expected Text"));
                 };
-                let converted = transform(text, &settings, &regex)?;
+                let converted = with_regex(&settings, |regex| transform(text, &settings, regex))??;
                 if converted == *text {
                     OutputValue::Data(Arc::clone(packet))
                 } else {
