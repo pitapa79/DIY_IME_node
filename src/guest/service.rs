@@ -1,5 +1,5 @@
 //! Build-time helpers for a custom guest; these types confer no Host authority.
-use super::{API_VERSION, MAX_MESSAGE_BYTES, Operation, Request, Snapshots, inputs, outputs};
+use super::{API_VERSION, Data, MAX_MESSAGE_BYTES, Operation, Request, Snapshots, inputs, outputs};
 use crate::node::{
     CoreError, InputMode, Inputs, NodeDefinition, OutputValue, Outputs, PrepareResources,
 };
@@ -60,7 +60,7 @@ pub trait ServiceNode {
     }
 }
 enum Reply {
-    Data(Value),
+    Data(Data),
     Network(NetworkCall),
 }
 fn step(definition: &NodeDefinition, step: ServiceStep) -> Result<Reply, CoreError> {
@@ -97,18 +97,20 @@ fn dispatch(node: &dyn ServiceNode, request: Request) -> Result<Reply, CoreError
         ));
     }
     match request.operation {
-        Operation::Describe {} => Ok(Reply::Data(
+        Operation::Describe {} => Ok(Reply::Data(Data::Json(
             serde_json::to_value(definition)
                 .map_err(|_| CoreError::new("guest-json", "definition serialization failed"))?,
-        )),
+        ))),
         Operation::Validate { config } => {
             node.validate_config(&config)?;
-            Ok(Reply::Data(json!({"valid":true})))
+            Ok(Reply::Data(Data::Json(json!({"valid":true}))))
         }
         Operation::Prepare { config, resources } => {
             node.validate_config(&config)?;
             let prepared = node.prepare(&config, &mut Snapshots(resources))?;
-            Ok(Reply::Data(json!({"valid":true,"prepared":prepared})))
+            Ok(Reply::Data(Data::Json(
+                json!({"valid":true,"prepared":prepared}),
+            )))
         }
         Operation::Execute {
             config,
@@ -208,10 +210,10 @@ pub fn handle(node: &dyn ServiceNode, bytes: &[u8]) -> Vec<u8> {
         .and_then(|request| dispatch(node, request));
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
-    struct Data {
+    struct Success {
         api_version: u32,
         ok: bool,
-        data: Value,
+        data: Data,
     }
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -228,7 +230,7 @@ pub fn handle(node: &dyn ServiceNode, bytes: &[u8]) -> Vec<u8> {
         error: CoreError,
     }
     match result {
-        Ok(Reply::Data(data)) => encode(&Data {
+        Ok(Reply::Data(data)) => encode(&Success {
             api_version: API_VERSION,
             ok: true,
             data,
