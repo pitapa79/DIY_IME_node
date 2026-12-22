@@ -1,5 +1,5 @@
 //! 最上位Choiceの重複を、最初の候補・スコアを残して削除する独立試作。
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use serde_json::Value;
 
@@ -51,12 +51,35 @@ pub fn deduplicate(packet: &Packet) -> Result<Packet, CoreError> {
     let Candidate::Choice { options } = &packet.root else {
         return Err(CoreError::new("invalid-root", "expected Choice"));
     };
+    // Text only ever equals Text with the same string, so retained Text
+    // options are bucketed by their string and only same-string ones are
+    // compared. Other shapes keep the full structural comparison.
     let mut retained: Vec<&ChoiceOption> = Vec::new();
+    let mut texts: BTreeMap<&str, Vec<&ChoiceOption>> = BTreeMap::new();
+    let mut others: Vec<&ChoiceOption> = Vec::new();
     for option in options {
-        if !retained
-            .iter()
-            .any(|previous| same_candidate(&previous.value, &option.value))
-        {
+        let duplicate = match &option.value {
+            Candidate::Text { text, meta } => {
+                let bucket = texts.entry(text.as_str()).or_default();
+                let duplicate = bucket.iter().any(|previous| {
+                    matches!(&previous.value, Candidate::Text { meta: seen, .. } if seen == meta)
+                });
+                if !duplicate {
+                    bucket.push(option);
+                }
+                duplicate
+            }
+            value => {
+                let duplicate = others
+                    .iter()
+                    .any(|previous| same_candidate(&previous.value, value));
+                if !duplicate {
+                    others.push(option);
+                }
+                duplicate
+            }
+        };
+        if !duplicate {
             retained.push(option);
         }
     }
