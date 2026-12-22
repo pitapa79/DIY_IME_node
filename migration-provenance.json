@@ -182,8 +182,8 @@
       "sourcePath": "src/nodes/romaji/convert.rs",
       "sourceBlob": "f1311a49ca0821ce886b467d62d6968c40d6fb6c",
       "path": "src/nodes/romaji/convert.rs",
-      "change": "copied",
-      "blob": "f1311a49ca0821ce886b467d62d6968c40d6fb6c"
+      "change": "adapted",
+      "blob": "e873b99c9dd03c05dbd070a46648f456079cdf00"
     },
     {
       "sourcePath": "src/nodes/romaji/default_table.tsv",
