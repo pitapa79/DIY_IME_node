@@ -45,7 +45,7 @@ pub fn definition() -> NodeDefinition {
         "countBonus":{"type":"integer","minimum":0,"maximum":10000},
         "maxCountBonus":{"type":"integer","minimum":0,"maximum":100000},
         "weightBonus":{"type":"integer","minimum":0,"maximum":100},
-        "phrases":{"type":"boolean"}}});
+        "phrases":{"type":"boolean"},"partialPhrases":{"type":"boolean"}}});
     definition
 }
 

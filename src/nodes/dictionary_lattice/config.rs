@@ -65,6 +65,7 @@ pub fn parse(config: &Value) -> Result<Config, CoreError> {
                 | "maxCountBonus"
                 | "weightBonus"
                 | "phrases"
+                | "partialPhrases"
         )
     }) {
         return Err(invalid("unknown configuration key"));
@@ -140,17 +141,19 @@ pub fn parse(config: &Value) -> Result<Config, CoreError> {
             .map(|n| n as u32)
             .ok_or_else(|| invalid(&format!("{name} must be an integer from 0 to {most}"))),
     };
+    let flag = |name: &str, default: bool| match object.get(name) {
+        None => Ok(default),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| invalid(&format!("{name} must be true or false"))),
+    };
     let default = BiasScale::default();
     let scale = BiasScale {
         per_count: number("countBonus", default.per_count, 10_000)?,
         max_count: number("maxCountBonus", default.max_count, 100_000)?,
         per_weight: number("weightBonus", default.per_weight, 100)?,
-        phrases: match object.get("phrases") {
-            None => default.phrases,
-            Some(v) => v
-                .as_bool()
-                .ok_or_else(|| invalid("phrases must be true or false"))?,
-        },
+        phrases: flag("phrases", default.phrases)?,
+        partial_phrases: flag("partialPhrases", default.partial_phrases)?,
     };
     Ok(Config {
         sources,

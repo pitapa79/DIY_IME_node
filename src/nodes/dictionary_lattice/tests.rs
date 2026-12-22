@@ -323,7 +323,7 @@ fn a_learned_or_weighted_word_wins_inside_the_sentence_and_hidden_words_never_ap
     )
     .unwrap();
     assert_eq!(out[0].text, "魔法剣を使う");
-    assert_eq!(out[0].cost, plain[0].cost + 200 - 300);
+    assert_eq!(out[0].cost, plain[0].cost + 200 - 2000);
     // 手動の重み：正で前へ、負で後ろへ。
     let mut weighted = Bias::default();
     weighted.add_weight(3, 5, "剣", 50);
@@ -404,15 +404,23 @@ fn a_sentence_committed_before_comes_back_as_one_phrase() {
         convert_with(&index, "まほうけん", 16, &bias, off).unwrap(),
         plain
     );
-    // 入力の一部だけの句も、その区間の語として使える。
-    let out = convert_with(
-        &index,
-        "まほうけんをつかう",
-        16,
-        &bias,
-        BiasScale::default(),
-    )
-    .unwrap();
+    // 既定では、入力の一部だけの句は足さない。足す設定なら、その区間の語として使える。
+    assert_eq!(
+        convert_with(
+            &index,
+            "まほうけんをつかう",
+            16,
+            &bias,
+            BiasScale::default()
+        )
+        .unwrap(),
+        convert(&index, "まほうけんをつかう", 16).unwrap()
+    );
+    let partial = BiasScale {
+        partial_phrases: true,
+        ..BiasScale::default()
+    };
+    let out = convert_with(&index, "まほうけんをつかう", 16, &bias, partial).unwrap();
     assert_eq!(out[0].text, "魔砲剣を使う", "{:?}", texts(&out));
     // 抑制した句・入力全体の表記は出ない。
     let mut hidden = bias.clone();

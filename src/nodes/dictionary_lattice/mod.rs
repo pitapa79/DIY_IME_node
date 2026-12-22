@@ -861,14 +861,20 @@ pub struct BiasScale {
     pub per_weight: u32,
     /// 辞書の1語ではない読みと表記の組（前に確定した文など）を、区間をまたぐ1語として足すか。
     pub phrases: bool,
+    /// 句を入力の一部の区間にも足すか。偽（既定）なら、入力全体と同じ区間の句だけを足す。
+    /// 一部にも足すと、短い読みの学習がほかの文に効いて思わぬ候補が上に来た（本体 #425 §8）。
+    pub partial_phrases: bool,
 }
 impl Default for BiasScale {
     fn default() -> Self {
         Self {
-            per_count: 300,
-            max_count: 3000,
-            per_weight: 10,
+            // 評価用の 567 文で、1回の確定で前の確定が1番目に戻る最小に近い値（本体 #425 §8）。
+            per_count: 2000,
+            max_count: 20_000,
+            // 手動の重みは学習より強い（重み 1000 で 30000）。
+            per_weight: 30,
             phrases: true,
+            partial_phrases: false,
         }
     }
 }
@@ -1029,7 +1035,12 @@ pub fn convert_with(
         let mut spans: Vec<_> = bias.words.iter().collect();
         spans.sort_by_key(|((s, e), _)| (*s, *e));
         for (&(start, end), words) in spans {
-            if end > len || start >= end || reach[start] == u32::MAX || reach[end] == u32::MAX {
+            if end > len
+                || start >= end
+                || (!scale.partial_phrases && (start, end) != (0, len))
+                || reach[start] == u32::MAX
+                || reach[end] == u32::MAX
+            {
                 continue;
             }
             for word in words {

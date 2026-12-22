@@ -4,14 +4,14 @@
   {
    "kind": "text.dictionary-lattice",
    "file": "lattice-dictionary-consumer.wasm",
-   "sha256": "aad1082962f0229a4b39da6bc7009a5b299b99b5aa16c5b58b344f76537dce4f",
-   "bytes": 335473
+   "sha256": "b09aaa1db29251d18eb8a1012170b5b13fab786188648c1bbb5579a7b0d14615",
+   "bytes": 337305
   },
   {
    "kind": "text.dictionary-lattice",
    "file": "lattice-dictionary-producer.wasm",
-   "sha256": "644e21a131bf923b2f8c843b60d544940c17ab6921dbbe5eb9b776a3b82ec3f7",
-   "bytes": 284036
+   "sha256": "bd74ead9f4118a06fddaa6e2938e0eacdb81945b313f7da9497307afc08d2cdb",
+   "bytes": 284315
   }
  ]
 }

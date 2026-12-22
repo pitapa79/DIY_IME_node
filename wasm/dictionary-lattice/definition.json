@@ -20,6 +20,9 @@
       "model": {
         "type": "string"
       },
+      "partialPhrases": {
+        "type": "boolean"
+      },
       "phrases": {
         "type": "boolean"
       },
